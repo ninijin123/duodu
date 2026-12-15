@@ -178,7 +178,7 @@ input[type=range]{accent-color:var(--jade);width:160px}
 .pop .pw b{font-family:var(--f-read);font-size:22px;font-weight:600}
 .pop .ph{color:var(--ink-soft);font-size:14px}
 .pop .pos{font-size:12px;font-weight:600;color:var(--jade);background:var(--jade-wash);padding:1px 7px;border-radius:99px}
-.pop .pm{font-size:17px;line-height:1.5}
+.pop .pm{font-size:17px;line-height:1.5;white-space:pre-line}
 .pop .pb{font-size:13px;color:var(--ink-soft)}
 .pop .pex{margin-top:4px;padding-top:8px;border-top:1px solid var(--line);font-family:var(--f-read);font-size:15px;line-height:1.5;display:flex;flex-direction:column;gap:2px}
 .pop .pimg{margin:0 0 4px;border-radius:10px;overflow:hidden;background:var(--jade-wash);max-height:150px}
@@ -733,6 +733,7 @@ function openBook(id,ch){
   const bk=allBooks().find(b=>b.id===id); const p=posOf(id);
   const c=ch!=null?ch:p.ch;
   view={name:"reader",book:bk,ch:c,active:(c===p.ch?p.i:-1),sheet:null};
+  if(bk.la==="en"||bk.lb==="en")loadLocalDict();
   if(ch!=null){S.pos[id]={ch:c,i:view.active,t:Date.now()};save()}
   render();
   if(view.active>=0){const r=app.querySelector(`.row[data-i="${view.active}"]`); r&&r.scrollIntoView({block:"center"})} else window.scrollTo(0,0);
@@ -1724,6 +1725,48 @@ async function defineMore(word,sentence,from,to){
 
 function lookupTarget(lang){return (S.settings.mtTo&&S.settings.mtTo!==lang)?S.settings.mtTo:(lang==="zh"?"en":"zh")}
 function dictCacheKey(lang,to,word,sentence){return ("v7:"+lang+":"+to+":"+word+"|"+sentence).toLowerCase()}
+const LOCAL_DICT={data:null,promise:null};
+function loadLocalDict(){
+  if(LOCAL_DICT.data)return Promise.resolve(LOCAL_DICT.data);
+  if(LOCAL_DICT.promise)return LOCAL_DICT.promise;
+  const pending=fetch("local-dict.json").then(r=>{if(!r.ok)throw new Error("dictionary "+r.status);return r.json()}).then(d=>{
+    if(!d||d.format!=="duodu-local-dict-v1"||!d.entries||!d.forms)throw new Error("dictionary format");
+    LOCAL_DICT.data=d;return d;
+  }).catch(()=>{if(LOCAL_DICT.promise===pending)LOCAL_DICT.promise=null;return null});
+  LOCAL_DICT.promise=pending;return pending;
+}
+function localFormLabel(code){
+  const names={p:"过去式",d:"过去分词",i:"现在分词／动名词",3:"第三人称单数",s:"复数",r:"比较级",t:"最高级"},seen=[];
+  String(code||"").split("").forEach(x=>{if(names[x]&&!seen.includes(names[x]))seen.push(names[x])});
+  return seen.join("／")||"词形变化";
+}
+async function localDictEntry(word,lang,to){
+  if(lang!=="en"||to!=="zh")return null;
+  const data=await loadLocalDict();if(!data)return null;
+  const needle=String(word||"").trim().toLowerCase().replace(/’/g,"'");if(!needle)return null;
+  const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+  const make=(key,code)=>{
+    if(!own(data.entries,key))return null;
+    const h=data.entries[key],display=h[3]||(key==="i"?"I":key);
+    return {base:display,ipa:h[0]?"/"+h[0]+"/":"",pos:h[2]||"",mean:h[1]||"",form:code?display+" 的"+localFormLabel(code):"",src:"local",srcModel:"",warning:"",local:true};
+  };
+  const find=key=>{
+    if(own(data.forms,key)){const f=data.forms[key],hit=make(f[0],f[1]);if(hit)return hit}
+    return make(key,"");
+  };
+  const direct=find(needle);if(direct)return direct;
+  const candidates=[],add=x=>{if(x&&x!==needle&&!candidates.includes(x))candidates.push(x)};
+  if(/'s$/.test(needle))add(needle.slice(0,-2));
+  if(/ies$/.test(needle))add(needle.slice(0,-3)+"y");
+  if(/ied$/.test(needle))add(needle.slice(0,-3)+"y");
+  if(/ves$/.test(needle)){add(needle.slice(0,-3)+"f");add(needle.slice(0,-3)+"fe")}
+  if(/ing$/.test(needle)){const x=needle.slice(0,-3);add(x);add(x+"e");if(/(.)\1$/.test(x))add(x.slice(0,-1))}
+  if(/ed$/.test(needle)){const x=needle.slice(0,-2);add(x);add(x+"e");add(needle.slice(0,-1));if(/(.)\1$/.test(x))add(x.slice(0,-1))}
+  if(/(er|est)$/.test(needle)){const x=needle.replace(/(er|est)$/,"");add(x);add(x+"e");if(/(.)\1$/.test(x))add(x.slice(0,-1))}
+  if(/s$/.test(needle)){add(needle.slice(0,-1));add(needle.slice(0,-2))}
+  for(const key of candidates){const hit=find(key);if(hit)return hit}
+  return null;
+}
 const CORE_PENDING=new Map();
 function relatedDict(lang,to,word,except){
   const prefix=("v7:"+lang+":"+to+":").toLowerCase(),needle=word.trim().toLowerCase();
@@ -1814,16 +1857,17 @@ async function showWord(el){
   const key=dictCacheKey(lang,to,word,sentence), exact=DICT[key];
   const related=exact?null:relatedDict(lang,to,word,key);
   const isSaved=h=>S.vocab.some(v=>v.lang===lang&&(v.text||"").toLowerCase()===(h||"").toLowerCase());
-  let cur=exact||related||{}, coreOk=!!exact, checking=!coreOk, preview=!coreOk&&!!related, coreErr="", moreState=hasMore(cur)?"done":"idle";
+  let cur=exact||related||{}, coreOk=!!exact, checking=!coreOk, preview=!coreOk&&!!related, previewKind=related?"related":"", coreErr="", moreState=hasMore(cur)?"done":"idle";
   const paint=(d,err,pend)=>{
     const head=(d&&typeof d.base==="string"&&d.base)||word, changed=d&&d.base&&d.base.toLowerCase()!==word.toLowerCase();
-    const status=err?(preview?"当前句核对失败；显示的是此前释义。":"查询失败：")+err:checking?(preview?"此前释义 · 正在核对当前句…":"正在查询当前句…"):"";
+    const previewLabel=previewKind==="local"?"本地通用释义":"此前释义";
+    const status=err?(preview?"当前句核对失败；显示的是"+previewLabel+"。":"查询失败：")+err:checking?(preview?previewLabel+" · 正在核对当前句…":"正在查询当前句…"):"";
     pop.innerHTML=`<div class="pimg" id="pimg" hidden></div>
       <div class="pw"><b>${esc(head)}</b>${d&&d.ipa?`<span class="ph">${esc(d.ipa)}</span>`:""}${d&&d.pos?`<span class="pos">${esc(d.pos)}</span>`:""}${d&&d.level?`<span class="lv ${/文学/.test(d.level)?"":"use"}">${esc(d.level)}</span>`:""}</div>
       ${changed?`<div class="pb">文中是 <b>${esc(word)}</b>${d.form?" · "+esc(d.form):""}</div>`:""}
       ${status?`<div class="pb" data-core-state>${esc(status)}</div>`:""}
       ${d?`<div class="pm" data-core-mean>${esc(d.mean)}</div>${d.en?`<div class="pen">${esc(d.en)}</div>`:""}${pend?`<div class="pb">更多释义加载中…</div>`:""}${sensesBlock(d.senses)}${phrBlock(d.phr)}${d.col?`<div class="pcol"><span class="lab">重点搭配</span>${colChips(d.col)}</div>`:""}${relBlock(d.syn,d.ant)}${d.ex?`<div class="pex"><div>${esc(d.ex)}</div>${d.exTr?`<div class="pb">${esc(d.exTr)}</div>`:""}</div>`:""}`:""}
-      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="gemini"?"Gemini":d.src==="claude"?"Claude":"DeepSeek"}${d.srcModel?" · "+esc(d.srcModel):""}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">查词提示：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&coreOk&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
+      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="local"?"本地词典":d.src==="gemini"?"Gemini":d.src==="claude"?"Claude":"DeepSeek"}${d.srcModel?" · "+esc(d.srcModel):""}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">查词提示：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&coreOk&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
     const moreBtn=pop.querySelector('[data-act="more"]'); if(moreBtn) moreBtn.onclick=ev=>{ev.stopPropagation();loadMore()};
     pop.querySelector('[data-act="say"]').onclick=ev=>{ev.stopPropagation();synth&&synth.cancel();utter(head,lang)};
     pop.querySelector('[data-act="save"]').onclick=ev=>{ev.stopPropagation();
@@ -1847,7 +1891,12 @@ async function showWord(el){
   }
   document.body.appendChild(pop);sync();
   if(coreOk)return;
-  requestCore(key,word,sentence,lang,to).then(d=>{cur={...d};coreOk=true;checking=false;preview=false;coreErr="";moreState=hasMore(cur)?"done":"idle";sync()})
+  const coreRequest=requestCore(key,word,sentence,lang,to);
+  if(!related&&lang==="en"&&to==="zh")localDictEntry(word,lang,to).then(d=>{
+    if(!d||!alive()||coreOk||preview)return;
+    cur=d;preview=true;previewKind="local";moreState="idle";sync();
+  }).catch(()=>{});
+  coreRequest.then(d=>{cur={...d};coreOk=true;checking=false;preview=false;previewKind="";coreErr="";moreState=hasMore(cur)?"done":"idle";sync()})
     .catch(e=>{checking=false;coreErr=e.message||String(e);sync()});
 }
 document.addEventListener("click",e=>{if(!e.target.closest(".pop")&&!e.target.closest(".w")&&!e.target.closest("#lookup")) closePop()});
