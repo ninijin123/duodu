@@ -1,23 +1,41 @@
-对读 Duodu｜查词修复版上传说明
+对读 Duodu｜Gemini Flash 快速查词版上传说明
 
-一、上传步骤
-1. 先把“对读-Claude快速查词版.zip”解压。
+一、先设置 cctt 和 Netlify
+1. 在 cctt 把密钥分组设为“gemini 反重力（1x）”。
+2. 之前发到聊天里的密钥已经暴露，请先在 cctt 作废并重新生成。新密钥不要发到聊天或截图中。
+3. 打开 Netlify → kim-reader → Environment variables，确认下面三项：
+
+GOOGLE_GEMINI_BASE_URL=https://cctt.ai/antigravity
+GEMINI_API_KEY=重新生成的新密钥
+GEMINI_MODEL=gemini-2.0-flash
+
+4. 三项都不要在内容两侧加引号，也不要写 export。
+5. 如果同一个变量有多个 deploy contexts（部署上下文）的值，请统一为上面的内容，尤其是 Production，避免部署后仍读到旧值。
+6. DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL、DEEPSEEK_MODEL 保持不变，全文自动翻译仍使用 DeepSeek。
+7. 原来的 ANTHROPIC_* 变量可以保留，本版查词不会使用它们。
+
+二、上传 GitHub（只上传一个文件包里的内容）
+1. 解压“对读-Gemini快速查词版.zip”。
 2. 打开 github.com/ninijin123/duodu → Add file → Upload files。
 3. 把解压得到的 index.html、sw.js 和 netlify 文件夹一起拖进去。
    如果 GitHub 提示文件已存在，选择替换原文件。
-   注意：llm.mjs 必须位于 netlify/functions/llm.mjs，不要单独放在仓库根目录。
+   llm.mjs 必须位于 netlify/functions/llm.mjs，不要单独放在仓库根目录。
 4. 点 Commit changes，只提交一次。
-5. 等 Netlify 部署完成。电脑按 Cmd+Shift+R 强制刷新；iPad/手机把页面从后台划掉再打开。
-6. 查一个以前没查过的词：成功时来源必须是 Claude；失败时会显示 Claude 的具体错误，不会再出现 DeepSeek 查词结果。
+5. 等 Netlify 部署完成。如果环境变量是在上次部署之后才修改的，请在 Netlify 再手动 Deploy 一次。
+6. 电脑按 Cmd+Shift+R 强制刷新；iPad/手机把页面从后台划掉再打开。
 
-二、本次修复
-1. 查词只允许使用 Claude；cctt 拒绝指定模型时，自动读取该分组可用的 Claude 模型，不切换 DeepSeek。
-2. 快速查词默认只发一次 Claude 请求，先显示原形、音标、词性和文中意思；点击“更多释义”后才请求多义、搭配和例句。
-3. 选中已经高亮的文字时，按钮显示“取消高亮”，点击即可删除；重复高亮也会一起清理。
-4. 下划线支持同样的选中后取消操作。
-5. 全文自动翻译仍使用 DeepSeek，不受查词设置影响。
+三、本次变化
+1. 单词和短语查词改用 Gemini，默认模型为 gemini-2.0-flash，不再请求 claude-haiku-5-5。
+2. 首次查词只发一次核心释义请求；点击“更多释义”后才发第二次请求。
+3. 查词失败会显示 Gemini 的真实错误，不会静默切换 Claude 或 DeepSeek。
+4. 查词缓存已升级，旧 Claude 缓存不会冒充本次 Gemini 测试结果。
+5. 成功时弹窗底部显示“查询来源：Gemini · gemini-2.0-flash”。
+6. 保留选中高亮后再次操作可取消、下划线同样可取消的修复。
+7. 全文自动翻译继续使用 DeepSeek。
 
-三、注意事项
-1. 不需要先修改 Netlify 环境变量，原有变量可以保留。
-2. 查词成功时，弹窗底部会显示实际查询来源：Claude 或 DeepSeek。
-3. 本说明文件不用上传。不要把 API Key 发到聊天或提交进代码。
+四、注意
+1. 本说明文件不用上传，只上传 index.html、sw.js 和 netlify 文件夹。
+2. 不要把旧压缩包和新压缩包一起上传，不要把 ZIP 文件本身上传到仓库。
+3. 若仍显示 Claude 错误，通常是旧部署或浏览器缓存；先确认 GitHub 的 netlify/functions/llm.mjs 已更新、Netlify 已重新部署，再强制刷新。
+4. 若显示 Gemini 404，请核对三项 Gemini 环境变量及 cctt 分组，不要改回猜其他 Claude 模型。
+5. 不要把 API Key 发到聊天、截图或提交进代码。

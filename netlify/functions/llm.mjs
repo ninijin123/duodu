@@ -1,9 +1,9 @@
 // 对读 Duodu — AI proxy. The API key stays on Netlify's server.
 // Required for automatic translation: DEEPSEEK_API_KEY. Optional: DEEPSEEK_BASE_URL, DEEPSEEK_MODEL.
-// Claude: ANTHROPIC_API_KEY, ANTHROPIC_MODEL, ANTHROPIC_BASE_URL, ANTHROPIC_FORMAT.
+// Gemini word lookup: GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL, GEMINI_MODEL.
+// Claude remains available for provider="claude": ANTHROPIC_API_KEY, ANTHROPIC_MODEL, ANTHROPIC_BASE_URL, ANTHROPIC_FORMAT.
 // Non-Anthropic base URLs default to the OpenAI chat format; set ANTHROPIC_FORMAT=anthropic to override.
-// OpenAI-compatible relays are queried for their model list; the fastest available Claude Haiku is preferred.
-// Word lookup is Claude-only. Claude errors are returned directly and never fall back to DeepSeek.
+// Word lookup uses Gemini without silently substituting Claude or DeepSeek.
 const env = k => (globalThis.Netlify?.env?.get?.(k)) ?? process.env[k];
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
   status,
@@ -11,6 +11,7 @@ const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
 });
 const CLAUDE_MODEL = () => env("ANTHROPIC_MODEL") || "claude-haiku-5-5";
 const DEEPSEEK_MODEL = () => env("DEEPSEEK_MODEL") || "deepseek-chat";
+const GEMINI_MODEL = () => env("GEMINI_MODEL") || "gemini-2.0-flash";
 const tokenLimit = value => Math.min(+value || 1000, 8000);
 const cleanBase = value => (value || "").trim().replace(/\/+$/, "");
 let relayModelCache = { base: "", at: 0, ids: [] };
@@ -103,6 +104,62 @@ function deepSeekErrorMessage(response, raw, detail) {
   if (response.status === 404) return `DeepSeek 接口返回 404：${detail || "请检查接口地址和模型名称"}`;
   if (response.status === 429) return "DeepSeek 请求太频繁，稍等一会再试";
   return `DeepSeek 接口返回错误 ${response.status}：${detail || "无详细信息"}`;
+}
+function geminiErrorMessage(response, raw, detail) {
+  if (response.status === 401 || response.status === 403) return "Gemini 密钥无效或没有权限，请检查 GEMINI_API_KEY 和 cctt 分组";
+  if (response.status === 402 || /quota|credit|balance/i.test(raw)) return "Gemini 账户余额或额度不足，请检查 cctt 账户";
+  if (response.status === 404) return `Gemini 接口返回 404：${detail || "请检查 GOOGLE_GEMINI_BASE_URL 和 GEMINI_MODEL"}`;
+  if (response.status === 429) return "Gemini 请求太频繁或当前线路繁忙，稍等一会再试";
+  return `Gemini 接口返回错误 ${response.status}：${detail || "无详细信息"}`;
+}
+
+async function callGemini(messages, maxTokens, temperature) {
+  const key = env("GEMINI_API_KEY");
+  if (!key) return json({ error: "Netlify 里还没有设置 GEMINI_API_KEY；Gemini 查词尚未配置完成" }, 500);
+  const configuredBase = cleanBase(env("GOOGLE_GEMINI_BASE_URL") || env("GEMINI_BASE_URL"));
+  const base = configuredBase || "https://generativelanguage.googleapis.com";
+  const model = GEMINI_MODEL().trim().replace(/^models\//, "");
+  const url = /:generateContent$/.test(base) ? base :
+    /\/v1beta$/.test(base) ? `${base}/models/${encodeURIComponent(model)}:generateContent` :
+    /\/v1$/.test(base) ? `${base}/models/${encodeURIComponent(model)}:generateContent` :
+    `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const system = messages.filter(m => m.role === "system").map(m => m.content).join("\n\n");
+  const contents = messages.filter(m => m.role !== "system").map(m => ({
+    role: m.role === "assistant" ? "model" : "user",
+    parts: [{ text: String(m.content) }]
+  }));
+  if (!contents.length) return json({ error: "内容格式不对" }, 400);
+  const official = /^https?:\/\/generativelanguage\.googleapis\.com(?::\d+)?(?:\/|$)/i.test(base);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json", "x-goog-api-key": key,
+        ...(official ? {} : { authorization: `Bearer ${key}` })
+      },
+      body: JSON.stringify({
+        ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+        contents,
+        generationConfig: { maxOutputTokens: tokenLimit(maxTokens), temperature: +temperature }
+      })
+    });
+  } catch {
+    return json({ error: "服务器连不上 Gemini 接口，请检查 GOOGLE_GEMINI_BASE_URL" }, 502);
+  }
+  if (!response.ok) {
+    const { raw, detail } = await upstreamError(response);
+    return json({ error: geminiErrorMessage(response, raw, detail) }, 502);
+  }
+  const data = await response.json();
+  const contentData = data?.candidates?.[0]?.content;
+  const content = typeof contentData === "string" ? contentData :
+    (contentData?.parts || []).map(part => part?.text || "").join("");
+  if (!content) {
+    const reason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || "";
+    return json({ error: `Gemini 接口没有返回可用内容${reason ? `（${reason}）` : ""}` }, 502);
+  }
+  return json({ provider: "gemini", model, content });
 }
 
 async function callDeepSeek(messages, maxTokens, temperature) {
@@ -229,6 +286,7 @@ export default async req => {
   }
 
   const claudeKey = env("ANTHROPIC_API_KEY") || env("ANTHROPIC_AUTH_TOKEN");
+  if (provider === "gemini") return callGemini(messages, max_tokens, temperature);
   if (provider === "claude") {
     if (!claudeKey) return json({ error: "Netlify 里还没有设置 ANTHROPIC_API_KEY；查词已设为仅使用 Claude" }, 500);
     const base = cleanBase(env("ANTHROPIC_BASE_URL"));
