@@ -947,15 +947,11 @@ async function llm(messages,max_tokens,temperature,provider,info){
     let d=null; try{d=await r.json()}catch(e){}
     if(r.status===404&&!d) throw new Error("网站的 AI 服务还没部署好");
     if(!r.ok||!d||d.error) throw new Error((d&&d.error)||("AI 服务出错（"+r.status+"）"));
-    if(info) info.provider=d.provider||"";
+    if(info){info.provider=d.provider||"";info.warning=d.fallbackReason||""}
     return d.content||"";
   };
-  if(!hasLocalKey()) return viaServer();
-  /* Word lookup prefers the site's server. If Claude or the server fails,
-     a DeepSeek key saved on this device remains available as a fallback. */
-  if(provider==="claude"){
-    try{return await viaServer()}catch(e){}
-  }
+  // Word lookup is Claude-only: never substitute this device's DeepSeek key.
+  if(provider==="claude"||!hasLocalKey()) return viaServer();
   const st=S.settings, base=(st.mtBase||"").trim().replace(/\/+$/,""), url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
   let r;
   try{r=await fetch(url,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+st.mtKey.trim()},
@@ -1667,7 +1663,7 @@ async function defineCore(word,sentence,from,to){
   const text=await llm([{role:"system",content:sys},{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],200,.2,"claude",info);
   const o=_parse(text,["原形","音标","词性","意思","词形"]);
   if(!o["意思"]) o["意思"]=text.trim().slice(0,60);
-  return {src:info.provider||"",base:o["原形"]||"",ipa:o["音标"]||"",pos:o["词性"]||"",mean:o["意思"]||"",en:"",form:o["词形"]||""};
+  return {src:info.provider||"",warning:info.warning||"",base:o["原形"]||"",ipa:o["音标"]||"",pos:o["词性"]||"",mean:o["意思"]||"",en:"",form:o["词形"]||""};
 }
 async function defineMore(word,sentence,from,to){
   const toName=LANGS[to].name, fromName=LANGS[from].name;
@@ -1700,7 +1696,7 @@ async function definePhrase(text,sentence,from,to){
   const t=await llm([{role:"system",content:sys},{role:"user",content:`Selected text: ${text}\nLanguage: ${LANGS[from].name}\nFull sentence: ${sentence}`}],500,.4,"claude",info);
   const o={}; t.split("\n").forEach(l=>{const m=l.match(/^\s*(翻译|说明|搭配|原形)\s*[|｜:：]\s*(.*)$/);if(m)o[m[1]]=m[2].trim()});
   const none=s=>!s||/^(无|none|n\/a|-)$/i.test(s.trim())?"":s.trim();
-  return {src:info.provider||"",tr:o["翻译"]||t.trim().slice(0,120),note:none(o["说明"]),col:none(o["搭配"]),base:none(o["原形"])};
+  return {src:info.provider||"",warning:info.warning||"",tr:o["翻译"]||t.trim().slice(0,120),note:none(o["说明"]),col:none(o["搭配"]),base:none(o["原形"])};
 }
 
 /* ---------- picture for a word (Wikipedia thumbnail, no API key) ---------- */
@@ -1757,7 +1753,7 @@ async function showWord(el){
       <div class="pw"><b>${esc(head)}</b>${d&&d.ipa?`<span class="ph">${esc(d.ipa)}</span>`:""}${d&&d.pos?`<span class="pos">${esc(d.pos)}</span>`:""}${d&&d.level?`<span class="lv ${/文学/.test(d.level)?"":"use"}">${esc(d.level)}</span>`:""}</div>
       ${changed?`<div class="pb">文中是 <b>${esc(word)}</b>${d.form?" · "+esc(d.form):""}</div>`:""}
       ${err?`<div class="pb">${esc(err)}</div>`:!d?`<div class="pb">查询中…</div>`:d?`<div class="pm">${esc(d.mean)}</div>${d.en?`<div class="pen">${esc(d.en)}</div>`:""}${pend?`<div class="pb">更多释义加载中…</div>`:""}${sensesBlock(d.senses)}${phrBlock(d.phr)}${d.col?`<div class="pcol"><span class="lab">重点搭配</span>${colChips(d.col)}</div>`:""}${relBlock(d.syn,d.ant)}${d.ex?`<div class="pex"><div>${esc(d.ex)}</div>${d.exTr?`<div class="pb">${esc(d.exTr)}</div>`:""}</div>`:""}`:`<div class="pb">查询中…</div>`}
-      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="claude"?"Claude":"DeepSeek"}</div>`:""}<div class="pa"><button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
+      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="claude"?"Claude":"DeepSeek（备用）"}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">Claude 未成功：${esc(d.warning)}</div>`:""}`:""}<div class="pa"><button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
     pop.querySelector('[data-act="say"]').onclick=ev=>{ev.stopPropagation();synth&&synth.cancel();utter(head,lang)};
     pop.querySelector('[data-act="save"]').onclick=ev=>{ev.stopPropagation();
       const label=view.book.chapters.length>1?`${view.book.title} · ${chName(view.book,view.ch)}`:view.book.title;

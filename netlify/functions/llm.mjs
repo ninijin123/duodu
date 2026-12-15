@@ -1,8 +1,9 @@
 // 对读 Duodu — AI proxy. The API key stays on Netlify's server.
-// Required fallback: DEEPSEEK_API_KEY. Optional: DEEPSEEK_BASE_URL, DEEPSEEK_MODEL.
+// Required for automatic translation: DEEPSEEK_API_KEY. Optional: DEEPSEEK_BASE_URL, DEEPSEEK_MODEL.
 // Claude: ANTHROPIC_API_KEY, ANTHROPIC_MODEL, ANTHROPIC_BASE_URL, ANTHROPIC_FORMAT.
 // Non-Anthropic base URLs default to the OpenAI chat format; set ANTHROPIC_FORMAT=anthropic to override.
-// If Claude fails and DEEPSEEK_API_KEY is configured, word lookup automatically falls back to DeepSeek.
+// OpenAI-compatible relays are queried for their model list; the fastest available Claude Haiku is preferred.
+// Word lookup is Claude-only. Claude errors are returned directly and never fall back to DeepSeek.
 const env = k => (globalThis.Netlify?.env?.get?.(k)) ?? process.env[k];
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
   status,
@@ -12,6 +13,43 @@ const CLAUDE_MODEL = () => env("ANTHROPIC_MODEL") || "claude-haiku-5-5";
 const DEEPSEEK_MODEL = () => env("DEEPSEEK_MODEL") || "deepseek-chat";
 const tokenLimit = value => Math.min(+value || 1000, 8000);
 const cleanBase = value => (value || "").trim().replace(/\/+$/, "");
+let relayModelCache = { base: "", at: 0, ids: [] };
+async function relayModelIDs(base, key, refresh = false) {
+  const now = Date.now();
+  if (!refresh && relayModelCache.base === base && now - relayModelCache.at < 21600000) return relayModelCache.ids;
+  const root = base.replace(/\/chat\/completions$/, "");
+  const url = /\/models$/.test(root) ? root : root + "/models";
+  let ids = [];
+  try {
+    const response = await fetch(url, {
+      headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000)
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const rows = Array.isArray(data) ? data : data?.data || data?.models || [];
+      ids = rows.map(row => typeof row === "string" ? row : row?.id || row?.name || "").filter(Boolean);
+    }
+  } catch {}
+  relayModelCache = { base, at: now, ids };
+  return ids;
+}
+function preferredClaude(ids, preferred) {
+  const available = [...new Set(ids.filter(id => /claude/i.test(id)))];
+  if (!available.length) return "";
+  if (preferred && available.includes(preferred)) return preferred;
+  const order = [
+    "claude-haiku-5-5", "claude-haiku-4-5", "claude-3-5-haiku-latest",
+    "claude-3-5-haiku-20241022", "claude-3-haiku-20240307"
+  ];
+  for (const name of order) {
+    const hit = available.find(id => id === name || id.endsWith("/" + name));
+    if (hit) return hit;
+  }
+  const haiku = available.filter(id => /haiku/i.test(id)).sort((a, b) => b.localeCompare(a));
+  if (haiku.length) return haiku[0];
+  const sonnet = available.filter(id => /sonnet/i.test(id)).sort((a, b) => b.localeCompare(a));
+  return sonnet[0] || available[0];
+}
 const openAIContent = data => {
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content === "string") return content;
@@ -73,15 +111,29 @@ async function callDeepSeek(messages, maxTokens, temperature) {
 async function callClaudeOpenAI(messages, maxTokens, key, base) {
   if (!base) return json({ error: "用 OpenAI 格式时，必须在 Netlify 设置 ANTHROPIC_BASE_URL" }, 500);
   const url = /\/chat\/completions$/.test(base) ? base : base + "/chat/completions";
+  const configured = CLAUDE_MODEL();
+  const ids = await relayModelIDs(base, key);
+  let model = preferredClaude(ids, configured) || configured;
+  const send = selected => fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: selected, messages, max_tokens: tokenLimit(maxTokens), stream: false
+    })
+  });
   let response;
   try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: CLAUDE_MODEL(), messages, max_tokens: tokenLimit(maxTokens), stream: false
-      })
-    });
+    response = await send(model);
+    if (response.status === 404) {
+      // The configured model may be absent or stale; refresh the relay list and retry one real Claude model.
+      const fresh = await relayModelIDs(base, key, true);
+      const alternative = preferredClaude(fresh, "");
+      if (alternative && alternative !== model) {
+        await response.text().catch(() => "");
+        model = alternative;
+        response = await send(model);
+      }
+    }
   } catch {
     return json({ error: "服务器连不上 Claude 中转接口，请检查 ANTHROPIC_BASE_URL" }, 502);
   }
@@ -92,7 +144,7 @@ async function callClaudeOpenAI(messages, maxTokens, key, base) {
   const data = await response.json();
   const content = openAIContent(data);
   if (!content) return json({ error: "Claude 中转接口没有返回可用内容" }, 502);
-  return json({ provider: "claude", content });
+  return json({ provider: "claude", model, content });
 }
 
 async function callClaudeNative(messages, maxTokens, key, base) {
@@ -139,17 +191,16 @@ export default async req => {
     return json({ error: "内容太长或格式不对" }, 400);
   }
 
-  const claudeKey = env("ANTHROPIC_API_KEY");
-  if (provider === "claude" && claudeKey) {
+  const claudeKey = env("ANTHROPIC_API_KEY") || env("ANTHROPIC_AUTH_TOKEN");
+  if (provider === "claude") {
+    if (!claudeKey) return json({ error: "Netlify 里还没有设置 ANTHROPIC_API_KEY；查词已设为仅使用 Claude" }, 500);
     const base = cleanBase(env("ANTHROPIC_BASE_URL"));
     const format = (env("ANTHROPIC_FORMAT") || "").trim().toLowerCase();
     const official = !base || /^https?:\/\/api\.anthropic\.com(?::\d+)?(?:\/|$)/i.test(base);
     const useOpenAI = format === "openai" || (!format && base && !official);
-    const result = useOpenAI
+    return useOpenAI
       ? await callClaudeOpenAI(messages, max_tokens, claudeKey, base)
       : await callClaudeNative(messages, max_tokens, claudeKey, base);
-    if (result.ok || !env("DEEPSEEK_API_KEY")) return result;
-    return callDeepSeek(messages, max_tokens, temperature);
   }
   return callDeepSeek(messages, max_tokens, temperature);
 };

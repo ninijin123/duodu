@@ -1,7 +1,22 @@
-上传说明
-1. 打开 github.com/ninijin123/duodu → Add file → Upload files
-2. 把本文件夹里的 index.html、sw.js 和 netlify 文件夹一起拖进去(这个说明文件不用传)
-3. 点 Commit changes,只提交一次
-4. 部署完成后刷新(电脑 Cmd+Shift+R;iPad/手机从后台划掉再打开),查一个没查过的词
+对读 Duodu｜查词修复版上传说明
 
-本次更新:取消收藏、取消高亮、新增下划线、查词典可选有道/必应/欧路/剑桥、查词不再发 temperature
+一、上传步骤
+1. 先把“对读-Claude查词版.zip”解压。
+2. 打开 github.com/ninijin123/duodu → Add file → Upload files。
+3. 把解压得到的 index.html、sw.js 和 netlify 文件夹一起拖进去。
+   如果 GitHub 提示文件已存在，选择替换原文件。
+   注意：llm.mjs 必须位于 netlify/functions/llm.mjs，不要单独放在仓库根目录。
+4. 点 Commit changes，只提交一次。
+5. 等 Netlify 部署完成。电脑按 Cmd+Shift+R 强制刷新；iPad/手机把页面从后台划掉再打开。
+6. 查一个以前没查过的词：成功时来源必须是 Claude；失败时会显示 Claude 的具体错误，不会再出现 DeepSeek 查词结果。
+
+二、本次修复
+1. 查词只允许使用 Claude，不再自动切换服务器或本机 DeepSeek。
+2. Claude 成功时，查询来源显示 Claude；失败时直接显示 Claude 的真实错误。
+3. 自动翻译仍保留原有 DeepSeek 配置，不受查词设置影响。
+4. 不需要删除本机或 Netlify 的 DeepSeek API Key。
+
+三、注意事项
+1. 不需要先修改 Netlify 环境变量，原有变量可以保留。
+2. 查词成功时，弹窗底部会显示实际查询来源：Claude 或 DeepSeek。
+3. 本说明文件不用上传。不要把 API Key 发到聊天或提交进代码。
