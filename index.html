@@ -739,7 +739,6 @@ function openBook(id,ch){
   if(S.settings.mtAuto&&needsMT(bk,c)&&!MT.running[bk.id+":"+c]) translateChapter(bk,c);
   if(llmReady()&&!bk.sample&&!cjk(bk.la)&&!bk.chapters[c].keys&&!KW.running[bk.id+":"+c]) genKeys(bk,c);
   if(llmReady()&&!bk.sample&&!bk.chapters[c].prep&&!FLOW.running[bk.id+":"+c+":prep"]) FLOW.genPrep(bk,c);
-  PRE.start(bk,c);
 }
 function renderReader(){
   const b=view.book, st=S.settings, sw=st.swap, ch=view.ch, nCh=b.chapters.length;
@@ -762,10 +761,6 @@ function renderReader(){
       <div class="kwbody">${chap.keys.map((k,i)=>{const done=have.has((k.base||k.form).toLowerCase());
         return `<div class="kwi"><div class="kt"><b>${esc(k.base||k.form)}</b>${k.ipa?`<span class="ph">${esc(k.ipa)}</span>`:""}${k.pos?`<span class="pos">${esc(k.pos)}</span>`:""}<span class="km">${esc(k.mean)}</span>${k.level?`<span class="lv ${/文学/.test(k.level)?"":"use"}">${esc(k.level)}</span>`:""}</div>
         <button class="ibtn ${done?"done":""}" data-kw="${i}" aria-label="加入生词本">${ic(done?"star":"plus")}</button></div>`}).join("")}</div></details>`;})();
-  const preFetchHTML=(()=>{if(PRE.waiting[b.id+":"+ch])return `<div class="mtbar" id="preBar"><span>正在同步其他设备的词义缓存…</span></div>`;const st=PRE.running[b.id+":"+ch];if(!st)return "";
-    if(st.complete)return `<div class="mtbar" id="preBar"><span>本章单词已提前准备好（${st.total} 个），点击即可显示</span></div>`;
-    if(st.err)return `<div class="mtbar ${st.err==="已暂停"?"":"err"}" id="preBar"><span>提前查词：${esc(st.err)}（已处理 ${st.done}/${st.total}）</span><button class="btn" id="preGo">继续预查</button></div>`;
-    return `<div class="mtbar" id="preBar"><span>正在提前查词 ${st.done}/${st.total}，已准备好的词点击即可显示</span><button class="btn" id="preStop">暂停</button></div>`})();
   const cell=(txt,lang,cls,mark)=>`<div class="s ${cls} ${cjk(lang)?"zh":""}" lang="${lang?LANGS[lang].tts:""}">${mark?`<span class="hlx">${words(txt,lang)}</span>`:words(txt,lang)}</div>`;
   const title=chName(b,ch);
   const midIdx=(!b.sample&&pairs.length>=12)?Math.floor(pairs.length/2):-1;
@@ -798,7 +793,6 @@ function renderReader(){
       if(st) return `<div class="mtbar" id="mtbar"><span>正在翻译 ${st.done} / ${st.total} 句…</span></div>`;
       if(needsMT(b,ch)) return `<div class="mtbar" id="mtbar"><span>${c.mt?"还有部分句子没有译文。":"这一章没有译文。"}</span><button class="btn primary" id="mtGo">用 DeepSeek 翻译成${LANGS[mtTarget(b)].name}</button></div>`;
       return "";})()}
-    ${preFetchHTML}
     <div class="colhead"><div>${L?LANGS[L].name:""}</div><div>${R?LANGS[R].name:""}</div></div>
     <div class="rows">
       ${pairs.map((p,i)=>{const A=sw?p.b:p.a, B=sw?p.a:p.b, mk=(chap.marks||{})[i];
@@ -831,8 +825,6 @@ function renderReader(){
   if(g("openToc")) g("openToc").onclick=()=>openSheet("toc");
   if(g("openToc2")) g("openToc2").onclick=()=>openSheet("toc");
   if(g("mtGo")) g("mtGo").onclick=()=>translateChapter(b,ch);
-  if(g("preStop")) g("preStop").onclick=()=>PRE.pause(b,ch);
-  if(g("preGo")) g("preGo").onclick=()=>PRE.start(b,ch);
   if(g("kwGo")) g("kwGo").onclick=()=>genKeys(b,ch);
   FLOW.wire(b,ch,g);
   if(g("qGo")) g("qGo").onclick=()=>FLOW.genQs(b,ch);
@@ -946,18 +938,23 @@ S.vocab.forEach(v=>{if(v.stage==null){v.stage=v.ok?2:0;v.due=v.ok?today0()+7*DAY
 
 /* ---------- generic call to the translation model ---------- */
 function llmReady(){return true}
+function getClaudeModel(){try{return (localStorage.getItem("duodu.claudeModel")||"").trim()}catch(e){return ""}}
+function setClaudeModel(model){
+  model=String(model||"").trim();
+  if(!model||model.length>160||!/^[A-Za-z0-9_.:/-]+$/.test(model))return;
+  try{localStorage.setItem("duodu.claudeModel",model)}catch(e){}
+}
 const hasLocalKey=()=>!!(S.settings.mtKey&&S.settings.mtKey.trim());
 async function llm(messages,max_tokens,temperature,provider,info){
   const viaServer=async()=>{
-    let r, rememberedModel="";
-    if(provider==="claude"){try{rememberedModel=localStorage.getItem("duodu.claudeModel")||""}catch(e){}}
+    let r, rememberedModel=provider==="claude"?getClaudeModel():"";
     try{r=await fetch("/api/llm",{method:"POST",headers:{"content-type":"application/json","x-sync-code":(typeof SYNC!=="undefined"&&SYNC.code())||"none"},body:JSON.stringify({messages,max_tokens,temperature,provider:provider||"",model:rememberedModel})})}
     catch(e){throw new Error("连不上网络，联网后再试")}
     let d=null; try{d=await r.json()}catch(e){}
     if(r.status===404&&!d) throw new Error("网站的 AI 服务还没部署好");
     if(!r.ok||!d||d.error) throw new Error((d&&d.error)||("AI 服务出错（"+r.status+"）"));
     if(info){info.provider=d.provider||"";info.model=d.model||"";info.warning=d.fallbackReason||""}
-    if(provider==="claude"&&d.model){try{localStorage.setItem("duodu.claudeModel",d.model)}catch(e){}}
+    if(provider==="claude"&&d.model)setClaudeModel(d.model);
     return d.content||"";
   };
   // Word and phrase lookup uses the server-side Claude key; never use this device's DeepSeek key.
@@ -1595,10 +1592,11 @@ var SYNC={busy:false,last:0,err:"",timer:null,muted:false,lastMeta:"",
     if(!r.ok){let m="";try{m=(await r.json()).error}catch(e){}throw new Error(m||"同步出错（"+r.status+"）")}
     return r;
   },
-  metaOut(){return {settings:{...S.settings,voices:undefined,mtKey:undefined},settingsU:S.settingsU||0,vocab:S.vocab,vocabDel:S.vocabDel||[],pos:S.pos,diary:S.diary||[],study:S.study||{days:[]},newDay:S.newDay||null,bookDel:S.bookDel||[],dict:dictOut()}},
+  metaOut(){return {settings:{...S.settings,voices:undefined,mtKey:undefined},settingsU:S.settingsU||0,vocab:S.vocab,vocabDel:S.vocabDel||[],pos:S.pos,diary:S.diary||[],study:S.study||{days:[]},newDay:S.newDay||null,bookDel:S.bookDel||[],dict:dictOut(),claudeModel:getClaudeModel()}},
   mergeMeta(R){
     if(!R) return;
     mergeDict(R.dict);
+    if(!getClaudeModel()&&typeof R.claudeModel==="string")setClaudeModel(R.claudeModel);
     const tu=v=>v.u||v.t||0;
     if((R.settingsU||0)>(S.settingsU||0)&&R.settings){S.settings={...S.settings,...R.settings,voices:S.settings.voices||{},mtKey:S.settings.mtKey||""};S.settingsU=R.settingsU;
       document.documentElement.style.setProperty("--fs",S.settings.fs+"px");document.documentElement.style.setProperty("--rw",String(S.settings.rw||500))}
@@ -1691,26 +1689,25 @@ function saveDict(){try{const k=Object.keys(DICT);if(k.length>8000)k.slice(0,k.l
 function closePop(){const p=document.getElementById("pop");p&&p.remove();document.querySelectorAll(".w.on").forEach(x=>x.classList.remove("on"))}
 const _none=s=>!s||/^(无|none|n\/a|-)$/i.test(s.trim())?"":s.trim();
 function _parse(text,keys){const o={},re=new RegExp("^\\s*("+keys.join("|")+")\\s*[|｜:：]\\s*(.*)$");text.split("\n").forEach(l=>{const m=l.match(re);if(m)o[m[1]]=m[2].trim()});return o}
-/* the core entry comes back fast; extras load only when the reader asks for them */
+/* the core entry stays deliberately short; IPA and extras load only on request */
 async function defineCore(word,sentence,from,to){
   const info={};
   const toName=LANGS[to].name, fromName=LANGS[from].name;
-  const sys=`You are a concise dictionary for a language learner. The learner tapped a word inside a sentence. The word may be an inflected form (past tense, plural, -ing, comparative...), but you must explain its DICTIONARY FORM (lemma), e.g. gilded -> gild (verb), children -> child (noun), better -> good. Headword, IPA and part of speech all refer to the dictionary form. Answer in ${toName}, exactly five lines, nothing else:
-原形|the dictionary form (lemma), always filled in, even if it equals the tapped word
-音标|IPA of the dictionary form, e.g. /ˈklɒk/
-词性|part of speech of the dictionary form in ${toName}, short (e.g. 名词, 动词)
-意思|meaning of the dictionary form as used in this sentence, in ${toName}, under 20 characters
-词形|how the tapped word relates to the dictionary form in ${toName}, e.g. "gild 的过去分词（被动用法）"; write 原形，无变化 if it is already the dictionary form`;
-  const text=await llm([{role:"system",content:sys},{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],160,.2,"claude",info);
-  const o=_parse(text,["原形","音标","词性","意思","词形"]);
+  const sys=`Dictionary task. Explain the tapped word as used in this sentence, using its dictionary form (lemma). Reply in ${toName}, exactly three lines, no extra text:
+原形|dictionary form
+词性|short part of speech
+意思|short meaning in this sentence, no more than 12 words`;
+  const text=await llm([{role:"system",content:sys},{role:"user",content:`Word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],96,.1,"claude",info);
+  const o=_parse(text,["原形","词性","意思"]);
   if(!o["意思"]) o["意思"]=text.trim().slice(0,60);
-  return {src:info.provider||"",srcModel:info.model||"",warning:info.warning||"",base:o["原形"]||"",ipa:o["音标"]||"",pos:o["词性"]||"",mean:o["意思"]||"",en:"",form:o["词形"]||""};
+  return {src:info.provider||"",srcModel:info.model||"",warning:info.warning||"",base:o["原形"]||"",pos:o["词性"]||"",mean:o["意思"]||""};
 }
 async function defineMore(word,sentence,from,to){
   const toName=LANGS[to].name, fromName=LANGS[from].name;
   const head=`You are a concise dictionary for a language learner. The learner tapped a word inside a sentence (it may be an inflected form; work with its dictionary form). Answer in ${toName}, nothing else, exactly these lines:\n`;
   const user=[{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}];
-  const sys=head+`多义|the 2–4 most common senses of the dictionary form across ALL its parts of speech, each as: part of speech + meaning in ${toName}, separated by "; ", e.g. "动词 镀金; 名词 金色涂层". Put the sense used in this sentence first
+  const sys=head+`音标|IPA of the dictionary form, e.g. /ˈklɒk/
+多义|the 2–4 most common senses of the dictionary form across ALL its parts of speech, each as: part of speech + meaning in ${toName}, separated by "; ", e.g. "动词 镀金; 名词 金色涂层". Put the sense used in this sentence first
 英释|one short definition of the dictionary form as used in this sentence, in simple ${fromName} like a learner's dictionary, under 15 words, without using the word itself
 近义|2–4 synonyms, each as: word=translation in ${toName}, separated by "; ". Write 无 if none
 反义|1–3 antonyms, each as: word=translation in ${toName}, separated by "; ". Write 无 if none
@@ -1720,78 +1717,37 @@ async function defineMore(word,sentence,from,to){
 例译|translation of that example sentence into ${toName}
 用法|exactly one of: 日常常用 / 书面正式 / 文学少见
 图片|one concrete English noun or Wikipedia article title that a photo could illustrate for this word's meaning. Write 无 if no picture can show it`;
-  const text=await llm([{role:"system",content:sys},...user],700,.4,"claude",{});
-  const o=_parse(text,["多义","英释","近义","反义","短语","搭配","例句","例译","用法","图片"]);
-  return {senses:_none(o["多义"]),en:_none(o["英释"]),syn:_none(o["近义"]),ant:_none(o["反义"]),phr:_none(o["短语"]),col:_none(o["搭配"]),ex:o["例句"]||"",exTr:o["例译"]||"",level:o["用法"]||"",imgq:_none(o["图片"])};
+  const text=await llm([{role:"system",content:sys},...user],760,.4,"claude",{});
+  const o=_parse(text,["音标","多义","英释","近义","反义","短语","搭配","例句","例译","用法","图片"]);
+  return {ipa:o["音标"]||"",senses:_none(o["多义"]),en:_none(o["英释"]),syn:_none(o["近义"]),ant:_none(o["反义"]),phr:_none(o["短语"]),col:_none(o["搭配"]),ex:o["例句"]||"",exTr:o["例译"]||"",level:o["用法"]||"",imgq:_none(o["图片"])};
 }
 
 function lookupTarget(lang){return (S.settings.mtTo&&S.settings.mtTo!==lang)?S.settings.mtTo:(lang==="zh"?"en":"zh")}
 function dictCacheKey(lang,to,word,sentence){return ("v7:"+lang+":"+to+":"+word+"|"+sentence).toLowerCase()}
-
-/* Prepare concise, in-context meanings before the reader taps. Batches keep request count down. */
-const PRE={
-  running:{},waiting:{},synced:{},
-  here(bk,ch){return view.name==="reader"&&view.book===bk&&view.ch===ch},
-  start(bk,ch){
-    if(!bk||cjk(bk.la))return;
-    const key=bk.id+":"+ch, old=this.running[key];
-    if(this.waiting[key]||old&&!old.err)return;
-    if(SYNC.code()&&!this.synced[key]){
-      this.waiting[key]=true;if(this.here(bk,ch))keepScroll(render);
-      SYNC.run().catch(()=>{}).then(()=>{delete this.waiting[key];this.synced[key]=true;this.start(bk,ch)});return;
-    }
-    const to=lookupTarget(bk.la), start=Math.max(0,view.book===bk&&view.ch===ch?view.active:posOf(bk.id).i), tasks=[],all=[],seen=new Set();
-    const re=/[A-Za-zÀ-ÖØ-öø-ÿА-Яа-яЁё]+(?:['’-][A-Za-zÀ-ÖØ-öø-ÿА-Яа-яЁё]+)*/g;
-    pairsOf(bk,ch).map((p,i)=>({p,i})).sort((a,b)=>(a.i>=start?a.i-start:a.i+100000)-(b.i>=start?b.i-start:b.i+100000)).forEach(({p})=>{
-      const sentence=p.a||"";
-      (sentence.match(re)||[]).forEach(word=>{
-        const k=dictCacheKey(bk.la,to,word,sentence);
-        if(seen.has(k))return;
-        seen.add(k);const task={word,sentence,key:k};all.push(task);if(!DICT[k])tasks.push(task)
-      })
-    });
-    if(!tasks.length){this.running[key]={done:all.length,total:all.length,complete:true,err:""};if(this.here(bk,ch))keepScroll(render);return}
-    this.running[key]={done:all.length-tasks.length,total:all.length,complete:false,err:"",stopped:false};
-    if(this.here(bk,ch))keepScroll(render);
-    this.run(bk,ch,tasks,to).catch(e=>{const st=this.running[key];if(st){st.err=e.message||String(e);st.complete=false}this.paint(bk,ch)})
-  },
-  async run(bk,ch,tasks,to){
-    const key=bk.id+":"+ch, st=this.running[key], batchSize=16, toName=LANGS[to].name, fromName=LANGS[bk.la].name;
-    for(let at=0;at<tasks.length;at+=batchSize){
-      if(st.stopped)break;
-      if(at&&at%32===0&&SYNC.code())await SYNC.run();
-      const original=tasks.slice(at,at+batchSize), batch=original.filter(t=>!DICT[t.key]);
-      if(!batch.length){st.done+=original.length;this.paint(bk,ch);continue}
-      const sys=`You prepare a concise dictionary for a language learner. For every numbered item, explain the tapped word as used in its sentence. Output exactly one line per item and nothing else, in this form:
-N|dictionary form (lemma)|IPA|part of speech in ${toName}|meaning as used in the sentence in ${toName}, under 20 characters|word-form note in ${toName}
-Do not use vertical bars inside fields. Headword, IPA and part of speech must refer to the dictionary form.`;
-      const user=batch.map((t,i)=>`${i+1}.\nWord: ${t.word}\nLanguage: ${fromName}\nSentence: ${t.sentence}`).join("\n\n");
-      const info={};
-      const text=await llm([{role:"system",content:sys},{role:"user",content:user}],1600,.1,"claude",info);
-      const rows=new Map();
-      text.split("\n").forEach(line=>{const m=line.match(/^\s*(\d+)\s*[|｜]\s*(.*)$/);if(m)rows.set(+m[1],m[2])});
-      batch.forEach((t,i)=>{
-        const row=rows.get(i+1);if(!row||DICT[t.key])return;
-        const p=row.split(/[|｜]/).map(x=>x.trim()),mean=(p[3]||"").slice(0,100);if(!mean)return;
-        DICT[t.key]={src:info.provider||"claude",srcModel:info.model||"",warning:"",base:p[0]||t.word,ipa:p[1]||"",pos:p[2]||"",mean,en:"",form:p.slice(4).join("|")||"",t:Date.now()}
-      });
-      st.done+=original.length;saveDict();this.paint(bk,ch)
-    }
-    if(st.stopped){if(SYNC.code())await SYNC.run();st.err="已暂停";this.paint(bk,ch);return}
-    const missing=tasks.filter(t=>!DICT[t.key]).length;
-    if(SYNC.code())await SYNC.run();
-    st.complete=!missing;st.err=missing?`还有 ${missing} 个词未完成，可点重试继续`:"";this.paint(bk,ch)
-  },
-  pause(bk,ch){const st=this.running[bk.id+":"+ch];if(st){st.stopped=true;st.err="正在暂停…";this.paint(bk,ch)}},
-  paint(bk,ch){
-    if(!this.here(bk,ch))return;
-    const st=this.running[bk.id+":"+ch];if(!st)return;
-    if(st.complete||(st.err&&st.err!=="正在暂停…")){keepScroll(render);return}
-    const bar=document.getElementById("preBar");if(!bar)return;
-    const span=bar.querySelector("span");if(!span)return;
-    span.textContent=st.err?`提前查词：${st.err}（已处理 ${st.done}/${st.total}）`:`正在提前查词 ${st.done}/${st.total}，已准备好的词点击即可显示`
-  }
-};
+const CORE_PENDING=new Map();
+function relatedDict(lang,to,word,except){
+  const prefix=("v7:"+lang+":"+to+":").toLowerCase(),needle=word.trim().toLowerCase();
+  let best=null,bestTime=0;
+  Object.entries(DICT).forEach(([k,d])=>{
+    if(k===except||!k.startsWith(prefix)||!d||!d.mean)return;
+    const cut=k.indexOf("|",prefix.length);if(cut<0)return;
+    const surface=k.slice(prefix.length,cut),base=String(d.base||"").trim().toLowerCase();
+    if(surface!==needle&&base!==needle)return;
+    if(!best||(d.t||0)>bestTime){best=d;bestTime=d.t||0}
+  });
+  if(!best)return null;
+  return {base:best.base||"",ipa:best.ipa||"",pos:best.pos||"",mean:best.mean||"",form:best.form||"",src:best.src||"",srcModel:best.srcModel||"",warning:""};
+}
+function requestCore(key,word,sentence,from,to){
+  if(CORE_PENDING.has(key))return CORE_PENDING.get(key);
+  const pending=defineCore(word,sentence,from,to).then(d=>{
+    DICT[key]={...(DICT[key]||{}),...d,t:Date.now()};
+    saveDict();
+    return DICT[key];
+  }).finally(()=>CORE_PENDING.delete(key));
+  CORE_PENDING.set(key,pending);
+  return pending;
+}
 
 /* ---------- phrase / sentence translation (select text → 查词) ---------- */
 async function definePhrase(text,sentence,from,to){
@@ -1855,16 +1811,19 @@ async function showWord(el){
   const word=el.textContent, cellEl=el.closest(".s"), side=cellEl.classList.contains("b")?"B":"A";
   const lang=sideLang(side), i=view.active, sentence=sideText(i,side), to=lookupTarget(lang);
   const pop=document.createElement("div"); pop.className="pop"; pop.id="pop"; pop.setAttribute("role","dialog");
-  const key=dictCacheKey(lang,to,word,sentence);
+  const key=dictCacheKey(lang,to,word,sentence), exact=DICT[key];
+  const related=exact?null:relatedDict(lang,to,word,key);
   const isSaved=h=>S.vocab.some(v=>v.lang===lang&&(v.text||"").toLowerCase()===(h||"").toLowerCase());
-  let cur=DICT[key]||{}, coreOk=!!DICT[key], moreState=hasMore(cur)?"done":"idle";
+  let cur=exact||related||{}, coreOk=!!exact, checking=!coreOk, preview=!coreOk&&!!related, coreErr="", moreState=hasMore(cur)?"done":"idle";
   const paint=(d,err,pend)=>{
-    const head=(d&&d.base)||word, changed=d&&d.base&&d.base.toLowerCase()!==word.toLowerCase();
+    const head=(d&&typeof d.base==="string"&&d.base)||word, changed=d&&d.base&&d.base.toLowerCase()!==word.toLowerCase();
+    const status=err?(preview?"当前句核对失败；显示的是此前释义。":"查询失败：")+err:checking?(preview?"此前释义 · 正在核对当前句…":"正在查询当前句…"):"";
     pop.innerHTML=`<div class="pimg" id="pimg" hidden></div>
       <div class="pw"><b>${esc(head)}</b>${d&&d.ipa?`<span class="ph">${esc(d.ipa)}</span>`:""}${d&&d.pos?`<span class="pos">${esc(d.pos)}</span>`:""}${d&&d.level?`<span class="lv ${/文学/.test(d.level)?"":"use"}">${esc(d.level)}</span>`:""}</div>
       ${changed?`<div class="pb">文中是 <b>${esc(word)}</b>${d.form?" · "+esc(d.form):""}</div>`:""}
-      ${err?`<div class="pb">${esc(err)}</div>`:!d?`<div class="pb">查询中…</div>`:d?`<div class="pm">${esc(d.mean)}</div>${d.en?`<div class="pen">${esc(d.en)}</div>`:""}${pend?`<div class="pb">更多释义加载中…</div>`:""}${sensesBlock(d.senses)}${phrBlock(d.phr)}${d.col?`<div class="pcol"><span class="lab">重点搭配</span>${colChips(d.col)}</div>`:""}${relBlock(d.syn,d.ant)}${d.ex?`<div class="pex"><div>${esc(d.ex)}</div>${d.exTr?`<div class="pb">${esc(d.exTr)}</div>`:""}</div>`:""}`:`<div class="pb">查询中…</div>`}
-      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="gemini"?"Gemini":d.src==="claude"?"Claude":"DeepSeek"}${d.srcModel?" · "+esc(d.srcModel):""}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">查词提示：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
+      ${status?`<div class="pb" data-core-state>${esc(status)}</div>`:""}
+      ${d?`<div class="pm" data-core-mean>${esc(d.mean)}</div>${d.en?`<div class="pen">${esc(d.en)}</div>`:""}${pend?`<div class="pb">更多释义加载中…</div>`:""}${sensesBlock(d.senses)}${phrBlock(d.phr)}${d.col?`<div class="pcol"><span class="lab">重点搭配</span>${colChips(d.col)}</div>`:""}${relBlock(d.syn,d.ant)}${d.ex?`<div class="pex"><div>${esc(d.ex)}</div>${d.exTr?`<div class="pb">${esc(d.exTr)}</div>`:""}</div>`:""}`:""}
+      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="gemini"?"Gemini":d.src==="claude"?"Claude":"DeepSeek"}${d.srcModel?" · "+esc(d.srcModel):""}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">查词提示：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&coreOk&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
     const moreBtn=pop.querySelector('[data-act="more"]'); if(moreBtn) moreBtn.onclick=ev=>{ev.stopPropagation();loadMore()};
     pop.querySelector('[data-act="say"]').onclick=ev=>{ev.stopPropagation();synth&&synth.cancel();utter(head,lang)};
     pop.querySelector('[data-act="save"]').onclick=ev=>{ev.stopPropagation();
@@ -1879,17 +1838,17 @@ async function showWord(el){
       const im=new Image(); im.alt=d.imgq; im.onload=()=>{box.hidden=false; box.appendChild(im); placePop(pop,el)}; im.src=u});
   };
   const alive=()=>document.getElementById("pop")===pop;
-  const sync=()=>{if(alive()&&coreOk) paint(cur,"",moreState==="loading")};
+  const sync=()=>{if(alive())paint(coreOk||preview?cur:null,coreErr,moreState==="loading")};
   async function loadMore(){
-    if(moreState==="loading"||moreState==="done")return;
+    if(!coreOk||checking||moreState==="loading"||moreState==="done")return;
     moreState="loading";sync();
-    try{const m=await defineMore(word,sentence,lang,to);cur={...cur,...m,more:true,t:Date.now()};moreState="done";DICT[key]=cur;saveDict();sync()}
+    try{const m=await defineMore(word,sentence,lang,to),latest=DICT[key]||cur;cur={...latest,...m,ipa:m.ipa||latest.ipa||"",more:true,t:Date.now()};moreState="done";DICT[key]=cur;saveDict();sync()}
     catch(e){moreState="idle";sync();toast("更多释义加载失败："+(e.message||e))}
   }
-  document.body.appendChild(pop); paint(coreOk?cur:null);
+  document.body.appendChild(pop);sync();
   if(coreOk)return;
-  defineCore(word,sentence,lang,to).then(d=>{cur={...cur,...d,t:Date.now()};coreOk=true;moreState="idle";DICT[key]=cur;saveDict();sync()})
-    .catch(e=>{if(alive())paint(null,e.message)});
+  requestCore(key,word,sentence,lang,to).then(d=>{cur={...d};coreOk=true;checking=false;preview=false;coreErr="";moreState=hasMore(cur)?"done":"idle";sync()})
+    .catch(e=>{checking=false;coreErr=e.message||String(e);sync()});
 }
 document.addEventListener("click",e=>{if(!e.target.closest(".pop")&&!e.target.closest(".w")&&!e.target.closest("#lookup")) closePop()});
 document.addEventListener("keydown",e=>{if(e.key==="Escape") closePop()});
