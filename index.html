@@ -762,7 +762,7 @@ function renderReader(){
       <div class="kwbody">${chap.keys.map((k,i)=>{const done=have.has((k.base||k.form).toLowerCase());
         return `<div class="kwi"><div class="kt"><b>${esc(k.base||k.form)}</b>${k.ipa?`<span class="ph">${esc(k.ipa)}</span>`:""}${k.pos?`<span class="pos">${esc(k.pos)}</span>`:""}<span class="km">${esc(k.mean)}</span>${k.level?`<span class="lv ${/文学/.test(k.level)?"":"use"}">${esc(k.level)}</span>`:""}</div>
         <button class="ibtn ${done?"done":""}" data-kw="${i}" aria-label="加入生词本">${ic(done?"star":"plus")}</button></div>`}).join("")}</div></details>`;})();
-  const preFetchHTML=(()=>{const st=PRE.running[b.id+":"+ch];if(!st)return "";
+  const preFetchHTML=(()=>{if(PRE.waiting[b.id+":"+ch])return `<div class="mtbar" id="preBar"><span>正在同步其他设备的词义缓存…</span></div>`;const st=PRE.running[b.id+":"+ch];if(!st)return "";
     if(st.complete)return `<div class="mtbar" id="preBar"><span>本章单词已提前准备好（${st.total} 个），点击即可显示</span></div>`;
     if(st.err)return `<div class="mtbar ${st.err==="已暂停"?"":"err"}" id="preBar"><span>提前查词：${esc(st.err)}（已处理 ${st.done}/${st.total}）</span><button class="btn" id="preGo">继续预查</button></div>`;
     return `<div class="mtbar" id="preBar"><span>正在提前查词 ${st.done}/${st.total}，已准备好的词点击即可显示</span><button class="btn" id="preStop">暂停</button></div>`})();
@@ -1587,7 +1587,7 @@ var SYNC={busy:false,last:0,err:"",timer:null,muted:false,lastMeta:"",
   setCode(c){try{c?localStorage.setItem("duodu.sync",c):localStorage.removeItem("duodu.sync")}catch(e){}},
   newCode(){const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789",r=crypto.getRandomValues(new Uint8Array(16));
     return [0,1,2,3].map(g=>[0,1,2,3].map(i=>A[r[g*4+i]%A.length]).join("")).join("-")},
-  dirty(){if(!this.code()||this.muted)return;clearTimeout(this.timer);this.timer=setTimeout(()=>this.run(),4000)},
+  dirty(force){if(!this.code()||this.muted&&!force)return;clearTimeout(this.timer);this.timer=setTimeout(()=>this.run(),4000)},
   async api(method,q,body){
     let r; try{r=await fetch("/api/sync"+(q||""),{method,headers:{"x-sync-code":this.code(),"content-type":"application/json"},body})}
     catch(e){throw new Error("没有网络，联网后会自动同步")}
@@ -1595,9 +1595,10 @@ var SYNC={busy:false,last:0,err:"",timer:null,muted:false,lastMeta:"",
     if(!r.ok){let m="";try{m=(await r.json()).error}catch(e){}throw new Error(m||"同步出错（"+r.status+"）")}
     return r;
   },
-  metaOut(){return {settings:{...S.settings,voices:undefined,mtKey:undefined},settingsU:S.settingsU||0,vocab:S.vocab,vocabDel:S.vocabDel||[],pos:S.pos,diary:S.diary||[],study:S.study||{days:[]},newDay:S.newDay||null,bookDel:S.bookDel||[]}},
+  metaOut(){return {settings:{...S.settings,voices:undefined,mtKey:undefined},settingsU:S.settingsU||0,vocab:S.vocab,vocabDel:S.vocabDel||[],pos:S.pos,diary:S.diary||[],study:S.study||{days:[]},newDay:S.newDay||null,bookDel:S.bookDel||[],dict:dictOut()}},
   mergeMeta(R){
     if(!R) return;
+    mergeDict(R.dict);
     const tu=v=>v.u||v.t||0;
     if((R.settingsU||0)>(S.settingsU||0)&&R.settings){S.settings={...S.settings,...R.settings,voices:S.settings.voices||{},mtKey:S.settings.mtKey||""};S.settingsU=R.settingsU;
       document.documentElement.style.setProperty("--fs",S.settings.fs+"px");document.documentElement.style.setProperty("--rw",String(S.settings.rw||500))}
@@ -1614,8 +1615,16 @@ var SYNC={busy:false,last:0,err:"",timer:null,muted:false,lastMeta:"",
     const bd={}; [...(S.bookDel||[]),...(R.bookDel||[])].forEach(d=>{if(!bd[d.id]||d.t>bd[d.id])bd[d.id]=d.t});
     S.bookDel=Object.entries(bd).map(([id,t])=>({id,t})).slice(-500);
   },
-  async run(){
-    if(!this.code()||this.busy) return;
+  run(){
+    if(!this.code())return Promise.resolve();
+    clearTimeout(this.timer);
+    if(this.busy){
+      if(!this.follow)this.follow=(this.current||Promise.resolve()).then(()=>{this.follow=null;return this.run()});
+      return this.follow;
+    }
+    this.current=this._run();return this.current;
+  },
+  async _run(){
     this.busy=true; this.muted=true; this.err=""; this.paint();
     let changedView=false; const before=JSON.stringify([S.vocab.length,USER.length]);
     try{
@@ -1662,7 +1671,23 @@ window.duoduSync=()=>SYNC.run();
 
 /* ---------- tap a word: meaning in context ---------- */
 let DICT={}; try{DICT=JSON.parse(localStorage.getItem("duodu.dict")||"{}")}catch(e){}
-function saveDict(){try{const k=Object.keys(DICT);if(k.length>8000)k.slice(0,k.length-8000).forEach(x=>delete DICT[x]);localStorage.setItem("duodu.dict",JSON.stringify(DICT))}catch(e){}}
+function dictOut(){
+  const keys=Object.keys(DICT).filter(k=>DICT[k]&&(DICT[k].mean||DICT[k].tr)).sort((a,b)=>(DICT[b].t||0)-(DICT[a].t||0)).slice(0,4000),out={};
+  let size=2;
+  for(const k of keys){const part=JSON.stringify(k)+":"+JSON.stringify(DICT[k]);if(size+part.length+1>1500000)break;out[k]=DICT[k];size+=part.length+1}
+  return out;
+}
+function mergeDict(remote){
+  if(!remote||typeof remote!=="object"||Array.isArray(remote))return;
+  let changed=false;
+  Object.entries(remote).forEach(([k,r])=>{
+    if(!r||typeof r!=="object"||k.length>2000||k==="__proto__"||k==="constructor"||k==="prototype"||(!r.mean&&!r.tr))return;
+    const l=DICT[k];
+    if(!l||(r.t||0)>(l.t||0)||((r.t||0)===(l.t||0)&&Object.keys(r).length>Object.keys(l).length)){DICT[k]=r;changed=true}
+  });
+  if(changed)try{localStorage.setItem("duodu.dict",JSON.stringify(DICT))}catch(e){}
+}
+function saveDict(){try{const k=Object.keys(DICT);if(k.length>8000)k.slice(0,k.length-8000).forEach(x=>delete DICT[x]);localStorage.setItem("duodu.dict",JSON.stringify(DICT))}catch(e){}if(typeof SYNC!=="undefined")SYNC.dirty(true)}
 function closePop(){const p=document.getElementById("pop");p&&p.remove();document.querySelectorAll(".w.on").forEach(x=>x.classList.remove("on"))}
 const _none=s=>!s||/^(无|none|n\/a|-)$/i.test(s.trim())?"":s.trim();
 function _parse(text,keys){const o={},re=new RegExp("^\\s*("+keys.join("|")+")\\s*[|｜:：]\\s*(.*)$");text.split("\n").forEach(l=>{const m=l.match(re);if(m)o[m[1]]=m[2].trim()});return o}
@@ -1705,12 +1730,16 @@ function dictCacheKey(lang,to,word,sentence){return ("v7:"+lang+":"+to+":"+word+
 
 /* Prepare concise, in-context meanings before the reader taps. Batches keep request count down. */
 const PRE={
-  running:{},
+  running:{},waiting:{},synced:{},
   here(bk,ch){return view.name==="reader"&&view.book===bk&&view.ch===ch},
   start(bk,ch){
     if(!bk||cjk(bk.la))return;
     const key=bk.id+":"+ch, old=this.running[key];
-    if(old&&!old.err)return;
+    if(this.waiting[key]||old&&!old.err)return;
+    if(SYNC.code()&&!this.synced[key]){
+      this.waiting[key]=true;if(this.here(bk,ch))keepScroll(render);
+      SYNC.run().catch(()=>{}).then(()=>{delete this.waiting[key];this.synced[key]=true;this.start(bk,ch)});return;
+    }
     const to=lookupTarget(bk.la), start=Math.max(0,view.book===bk&&view.ch===ch?view.active:posOf(bk.id).i), tasks=[],all=[],seen=new Set();
     const re=/[A-Za-zÀ-ÖØ-öø-ÿА-Яа-яЁё]+(?:['’-][A-Za-zÀ-ÖØ-öø-ÿА-Яа-яЁё]+)*/g;
     pairsOf(bk,ch).map((p,i)=>({p,i})).sort((a,b)=>(a.i>=start?a.i-start:a.i+100000)-(b.i>=start?b.i-start:b.i+100000)).forEach(({p})=>{
@@ -1730,6 +1759,7 @@ const PRE={
     const key=bk.id+":"+ch, st=this.running[key], batchSize=16, toName=LANGS[to].name, fromName=LANGS[bk.la].name;
     for(let at=0;at<tasks.length;at+=batchSize){
       if(st.stopped)break;
+      if(at&&at%32===0&&SYNC.code())await SYNC.run();
       const original=tasks.slice(at,at+batchSize), batch=original.filter(t=>!DICT[t.key]);
       if(!batch.length){st.done+=original.length;this.paint(bk,ch);continue}
       const sys=`You prepare a concise dictionary for a language learner. For every numbered item, explain the tapped word as used in its sentence. Output exactly one line per item and nothing else, in this form:
@@ -1743,12 +1773,13 @@ Do not use vertical bars inside fields. Headword, IPA and part of speech must re
       batch.forEach((t,i)=>{
         const row=rows.get(i+1);if(!row||DICT[t.key])return;
         const p=row.split(/[|｜]/).map(x=>x.trim()),mean=(p[3]||"").slice(0,100);if(!mean)return;
-        DICT[t.key]={src:info.provider||"claude",srcModel:info.model||"",warning:"",base:p[0]||t.word,ipa:p[1]||"",pos:p[2]||"",mean,en:"",form:p.slice(4).join("|")||""}
+        DICT[t.key]={src:info.provider||"claude",srcModel:info.model||"",warning:"",base:p[0]||t.word,ipa:p[1]||"",pos:p[2]||"",mean,en:"",form:p.slice(4).join("|")||"",t:Date.now()}
       });
       st.done+=original.length;saveDict();this.paint(bk,ch)
     }
-    if(st.stopped){st.err="已暂停";this.paint(bk,ch);return}
+    if(st.stopped){if(SYNC.code())await SYNC.run();st.err="已暂停";this.paint(bk,ch);return}
     const missing=tasks.filter(t=>!DICT[t.key]).length;
+    if(SYNC.code())await SYNC.run();
     st.complete=!missing;st.err=missing?`还有 ${missing} 个词未完成，可点重试继续`:"";this.paint(bk,ch)
   },
   pause(bk,ch){const st=this.running[bk.id+":"+ch];if(st){st.stopped=true;st.err="正在暂停…";this.paint(bk,ch)}},
@@ -1852,12 +1883,12 @@ async function showWord(el){
   async function loadMore(){
     if(moreState==="loading"||moreState==="done")return;
     moreState="loading";sync();
-    try{const m=await defineMore(word,sentence,lang,to);cur={...cur,...m,more:true};moreState="done";DICT[key]=cur;saveDict();sync()}
+    try{const m=await defineMore(word,sentence,lang,to);cur={...cur,...m,more:true,t:Date.now()};moreState="done";DICT[key]=cur;saveDict();sync()}
     catch(e){moreState="idle";sync();toast("更多释义加载失败："+(e.message||e))}
   }
   document.body.appendChild(pop); paint(coreOk?cur:null);
   if(coreOk)return;
-  defineCore(word,sentence,lang,to).then(d=>{cur={...cur,...d};coreOk=true;moreState="idle";DICT[key]=cur;saveDict();sync()})
+  defineCore(word,sentence,lang,to).then(d=>{cur={...cur,...d,t:Date.now()};coreOk=true;moreState="idle";DICT[key]=cur;saveDict();sync()})
     .catch(e=>{if(alive())paint(null,e.message)});
 }
 document.addEventListener("click",e=>{if(!e.target.closest(".pop")&&!e.target.closest(".w")&&!e.target.closest("#lookup")) closePop()});
@@ -1918,7 +1949,7 @@ async function lookup(){
   };
   document.body.appendChild(pop); paint(DICT[key]||null);
   if(DICT[key]) return;
-  try{const d=await definePhrase(text,sentence,lang,to); DICT[key]=d; saveDict(); if(document.getElementById("pop")===pop) paint(d)}
+  try{const d=await definePhrase(text,sentence,lang,to); DICT[key]={...d,t:Date.now()}; saveDict(); if(document.getElementById("pop")===pop) paint(DICT[key])}
   catch(e){if(document.getElementById("pop")===pop) paint(null,e.message)}
 }
 
