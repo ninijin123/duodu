@@ -1854,21 +1854,22 @@ async function showWord(el){
   const word=el.textContent, cellEl=el.closest(".s"), side=cellEl.classList.contains("b")?"B":"A";
   const lang=sideLang(side), i=view.active, sentence=sideText(i,side), to=lookupTarget(lang);
   const pop=document.createElement("div"); pop.className="pop"; pop.id="pop"; pop.setAttribute("role","dialog");
-  const key=dictCacheKey(lang,to,word,sentence), exact=DICT[key];
+  const key=dictCacheKey(lang,to,word,sentence), exact=DICT[key], canLocal=lang==="en"&&to==="zh";
   const related=exact?null:relatedDict(lang,to,word,key);
   const isSaved=h=>S.vocab.some(v=>v.lang===lang&&(v.text||"").toLowerCase()===(h||"").toLowerCase());
-  let cur=exact||related||{}, coreOk=!!exact, checking=!coreOk, preview=!coreOk&&!!related, previewKind=related?"related":"", coreErr="", moreState=hasMore(cur)?"done":"idle";
+  let cur=exact||related||{}, coreOk=!!exact, checking=false, localChecking=!coreOk&&!related&&canLocal, preview=!coreOk&&!!related, previewKind=related?"related":"", coreErr="", coreStarted=false, moreState=hasMore(cur)?"done":"idle";
   const paint=(d,err,pend)=>{
     const head=(d&&typeof d.base==="string"&&d.base)||word, changed=d&&d.base&&d.base.toLowerCase()!==word.toLowerCase();
     const previewLabel=previewKind==="local"?"本地通用释义":"此前释义";
-    const status=err?(preview?"当前句核对失败；显示的是"+previewLabel+"。":"查询失败：")+err:checking?(preview?previewLabel+" · 正在核对当前句…":"正在查询当前句…"):"";
+    const status=err?(preview?"当前句核对失败；显示的是"+previewLabel+"。":"查询失败：")+err:checking?(preview?previewLabel+" · 正在核对当前句…":"正在查询当前句…"):localChecking&&!d?"正在读取本地词典…":preview?previewLabel+" · 未核对当前句":"";
     pop.innerHTML=`<div class="pimg" id="pimg" hidden></div>
       <div class="pw"><b>${esc(head)}</b>${d&&d.ipa?`<span class="ph">${esc(d.ipa)}</span>`:""}${d&&d.pos?`<span class="pos">${esc(d.pos)}</span>`:""}${d&&d.level?`<span class="lv ${/文学/.test(d.level)?"":"use"}">${esc(d.level)}</span>`:""}</div>
       ${changed?`<div class="pb">文中是 <b>${esc(word)}</b>${d.form?" · "+esc(d.form):""}</div>`:""}
       ${status?`<div class="pb" data-core-state>${esc(status)}</div>`:""}
       ${d?`<div class="pm" data-core-mean>${esc(d.mean)}</div>${d.en?`<div class="pen">${esc(d.en)}</div>`:""}${pend?`<div class="pb">更多释义加载中…</div>`:""}${sensesBlock(d.senses)}${phrBlock(d.phr)}${d.col?`<div class="pcol"><span class="lab">重点搭配</span>${colChips(d.col)}</div>`:""}${relBlock(d.syn,d.ant)}${d.ex?`<div class="pex"><div>${esc(d.ex)}</div>${d.exTr?`<div class="pb">${esc(d.exTr)}</div>`:""}</div>`:""}`:""}
-      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="local"?"本地词典":d.src==="gemini"?"Gemini":d.src==="claude"?"Claude":"DeepSeek"}${d.srcModel?" · "+esc(d.srcModel):""}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">查词提示：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&coreOk&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
-    const moreBtn=pop.querySelector('[data-act="more"]'); if(moreBtn) moreBtn.onclick=ev=>{ev.stopPropagation();loadMore()};
+      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="local"?"本地词典":d.src==="gemini"?"Gemini":d.src==="claude"?"Claude":"DeepSeek"}${d.srcModel?" · "+esc(d.srcModel):""}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">查词提示：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&!coreOk&&preview?`<button class="ibtn" data-act="check" ${checking?"disabled":""}>${checking?"核对中…":"核对本句"}</button>`:""}${d&&coreOk&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
+    const checkBtn=pop.querySelector('[data-act="check"]');if(checkBtn)checkBtn.onclick=ev=>{ev.stopPropagation();startCore()};
+    const moreBtn=pop.querySelector('[data-act="more"]');if(moreBtn)moreBtn.onclick=ev=>{ev.stopPropagation();loadMore()};
     pop.querySelector('[data-act="say"]').onclick=ev=>{ev.stopPropagation();synth&&synth.cancel();utter(head,lang)};
     pop.querySelector('[data-act="save"]').onclick=ev=>{ev.stopPropagation();
       const label=view.book.chapters.length>1?`${view.book.title} · ${chName(view.book,view.ch)}`:view.book.title;
@@ -1878,11 +1879,17 @@ async function showWord(el){
       save(); toast(ok?`已收藏「${head}」`:"生词本里已经有了");
       const b=ev.currentTarget; b.classList.add("on"); b.innerHTML=ic("star")+"已收藏"};
     placePop(pop,el);
-    if(d&&d.imgq) wordImage(d.imgq).then(u=>{const box=document.getElementById("pop")===pop&&pop.querySelector("#pimg"); if(!box||!u) return;
-      const im=new Image(); im.alt=d.imgq; im.onload=()=>{box.hidden=false; box.appendChild(im); placePop(pop,el)}; im.src=u});
+    if(d&&d.imgq) wordImage(d.imgq).then(u=>{const box=document.getElementById("pop")===pop&&pop.querySelector("#pimg");if(!box||!u)return;
+      const im=new Image();im.alt=d.imgq;im.onload=()=>{box.hidden=false;box.appendChild(im);placePop(pop,el)};im.src=u});
   };
   const alive=()=>document.getElementById("pop")===pop;
   const sync=()=>{if(alive())paint(coreOk||preview?cur:null,coreErr,moreState==="loading")};
+  function startCore(){
+    if(coreOk||coreStarted)return;
+    coreStarted=true;localChecking=false;checking=true;coreErr="";sync();
+    requestCore(key,word,sentence,lang,to).then(d=>{cur={...d};coreOk=true;checking=false;preview=false;previewKind="";coreErr="";moreState=hasMore(cur)?"done":"idle";sync()})
+      .catch(e=>{coreStarted=false;checking=false;coreErr=e.message||String(e);sync()});
+  }
   async function loadMore(){
     if(!coreOk||checking||moreState==="loading"||moreState==="done")return;
     moreState="loading";sync();
@@ -1891,13 +1898,18 @@ async function showWord(el){
   }
   document.body.appendChild(pop);sync();
   if(coreOk)return;
-  const coreRequest=requestCore(key,word,sentence,lang,to);
-  if(!related&&lang==="en"&&to==="zh")localDictEntry(word,lang,to).then(d=>{
-    if(!d||!alive()||coreOk||preview)return;
-    cur=d;preview=true;previewKind="local";moreState="idle";sync();
-  }).catch(()=>{});
-  coreRequest.then(d=>{cur={...d};coreOk=true;checking=false;preview=false;previewKind="";coreErr="";moreState=hasMore(cur)?"done":"idle";sync()})
-    .catch(e=>{checking=false;coreErr=e.message||String(e);sync()});
+  if(CORE_PENDING.has(key))startCore();
+  if(related){if(!coreStarted)sync();return}
+  if(canLocal){
+    localDictEntry(word,lang,to).then(d=>{
+      if(!alive()||coreOk)return;
+      localChecking=false;
+      if(d){cur=d;preview=true;previewKind="local";moreState="idle";if(!coreStarted){checking=false;coreErr=""}sync();return}
+      if(!coreStarted)startCore();
+    }).catch(()=>{if(alive()&&!coreOk&&!coreStarted){localChecking=false;startCore()}});
+    return;
+  }
+  if(!coreStarted)startCore();
 }
 document.addEventListener("click",e=>{if(!e.target.closest(".pop")&&!e.target.closest(".w")&&!e.target.closest("#lookup")) closePop()});
 document.addEventListener("keydown",e=>{if(e.key==="Escape") closePop()});
