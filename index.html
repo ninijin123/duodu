@@ -951,10 +951,10 @@ async function llm(messages,max_tokens,temperature,provider,info){
     return d.content||"";
   };
   if(!hasLocalKey()) return viaServer();
-  /* word lookup always goes through the site's server (so Claude can be used even if this device has its own key);
-     if the server is not set up, fall back to this device's own key below */
+  /* Word lookup prefers the site's server. If Claude or the server fails,
+     a DeepSeek key saved on this device remains available as a fallback. */
   if(provider==="claude"){
-    try{return await viaServer()}catch(e){ if(/Claude|密钥|余额|接口地址/.test(e.message)) throw e }
+    try{return await viaServer()}catch(e){}
   }
   const st=S.settings, base=(st.mtBase||"").trim().replace(/\/+$/,""), url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
   let r;
