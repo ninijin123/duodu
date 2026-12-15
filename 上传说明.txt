@@ -1,34 +1,35 @@
-对读 Duodu｜Claude 恢复可用版
+对读 Duodu｜Claude 预查提速版
 
-现在只做恢复，不再测试 Gemini 或 DeepSeek 分组，也不需要重建 Netlify。
+本版打开一章后，会自动提前查好本章单词的核心释义。已经准备好的单词，点击后直接读取本机缓存，不再等待 Claude。
 
-一、cctt
-把当前密钥的分组设为 default（1x）。使用已经重新生成、未再公开的新密钥。
+一、上传到 GitHub
+1. 解压“对读-Claude预查提速版.zip”。
+2. 在 github.com/ninijin123/duodu 上传 index.html、sw.js 和 netlify 文件夹，替换同名文件。
+3. 不要上传 ZIP 本身，不要上传旧包；本说明不用上传。
+4. 等 Netlify 自动部署完成，然后强制刷新网页：电脑按 Cmd+Shift+R 或 Ctrl+Shift+R。
+5. 不需要重建 Netlify。
 
-二、Netlify
-确认以下三项：
+二、Netlify 设置保持不变
+cctt 当前密钥的分组使用 default（1x）。确认以下三项：
 
 ANTHROPIC_API_KEY=当前 cctt 新密钥
 ANTHROPIC_BASE_URL=https://cctt.ai
 ANTHROPIC_FORMAT=anthropic
 
-如果存在 ANTHROPIC_MODEL，请删除它或留空，不要填写 claude-haiku-5-5 或其他猜测的模型。
-GEMINI_* 可以保留，本版不会使用。DeepSeek 三项保持不变，全文翻译仍走原来的 DeepSeek 设置。
-同一变量若有多个 deploy contexts，请统一，尤其是 Production。
+如果存在 ANTHROPIC_MODEL，请删除它或留空，不要填写猜测的模型名称。
+DeepSeek 的三项设置全部保留，不删除、不修改；全文翻译仍走原来的 DeepSeek。
+GEMINI_* 可以保留，本版不会使用。
+同一变量若有多个 deploy contexts，请保持值一致，尤其是 Production。
 
-三、GitHub
-1. 解压“对读-Claude恢复可用版.zip”。
-2. 在 github.com/ninijin123/duodu 上传 index.html、sw.js 和 netlify 文件夹，替换同名文件。
-3. 不要上传 ZIP 本身，不要上传旧包，本说明不用上传。
-4. 等 Netlify 部署完成；如果环境变量刚修改过，再手动 Deploy site 一次。
-5. 电脑按 Cmd+Shift+R 强制刷新。
+三、本版效果
+1. 打开本章后自动预查，每批 16 个词，优先准备当前位置及后文。
+2. 预查只包含核心释义；已经准备好的词点击即显示，未准备好的词仍可单独查询。
+3. 页面显示预查进度，可暂停、继续；已经缓存的词不会重复预查。
+4. “更多释义”仍在点击后才加载，不会随预查提前生成。
+5. 查词继续使用 Claude；全文翻译继续使用 DeepSeek。
+6. 保留高亮、下划线选中后取消等已有功能。
 
-四、本版作用
-1. 查词恢复 Claude，不再请求 Gemini。
-2. 不再故意先请求不可用的 Haiku 来制造 404，再获取模型列表并重试。
-3. 未指定模型时，第一次会读取当前分组可用 Claude；成功后浏览器记住实际模型，之后直接请求该模型。
-4. 首次核心释义一个网页请求，更多释义仍按需加载。
-5. 成功时显示“查询来源：Claude · 实际模型名称”。
-6. 保留高亮、下划线选中后取消；全文翻译继续使用 DeepSeek。
+四、额度说明
+自动预查会比“只查点过的单词”消耗更多额度。为控制消耗，本版只预查核心释义，不提前生成例句、搭配等详细内容；不需要时可以点“暂停”。
 
-不要把 API Key 发到聊天或提交进代码。
+不要把 API Key 发到聊天或提交进代码。已经公开过的密钥应作废并重新生成。
