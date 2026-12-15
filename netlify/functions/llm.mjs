@@ -1,15 +1,15 @@
 // 对读 Duodu — AI proxy. The API key stays on Netlify's server.
 // Required for automatic translation: DEEPSEEK_API_KEY. Optional: DEEPSEEK_BASE_URL, DEEPSEEK_MODEL.
-// Gemini word lookup: GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL, GEMINI_MODEL.
-// Claude remains available for provider="claude": ANTHROPIC_API_KEY, ANTHROPIC_MODEL, ANTHROPIC_BASE_URL, ANTHROPIC_FORMAT.
+// Claude word lookup: ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_FORMAT; ANTHROPIC_MODEL is optional.
+// Gemini remains available for provider="gemini": GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL, GEMINI_MODEL.
 // Non-Anthropic base URLs default to the OpenAI chat format; set ANTHROPIC_FORMAT=anthropic to override.
-// Word lookup uses Gemini without silently substituting Claude or DeepSeek.
+// Claude lookup remembers the working model in the browser and avoids deliberate 404 retries.
 const env = k => (globalThis.Netlify?.env?.get?.(k)) ?? process.env[k];
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
   status,
   headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
 });
-const CLAUDE_MODEL = () => env("ANTHROPIC_MODEL") || "claude-haiku-5-5";
+const CLAUDE_MODEL = () => (env("ANTHROPIC_MODEL") || "").trim();
 const DEEPSEEK_MODEL = () => env("DEEPSEEK_MODEL") || "deepseek-chat";
 const GEMINI_MODEL = () => env("GEMINI_MODEL") || "gemini-2.0-flash";
 const tokenLimit = value => Math.min(+value || 1000, 8000);
@@ -229,7 +229,7 @@ async function callClaudeOpenAI(messages, maxTokens, key, base) {
   return json({ provider: "claude", model, content });
 }
 
-async function callClaudeNative(messages, maxTokens, key, base) {
+async function callClaudeNative(messages, maxTokens, key, base, modelHint = "") {
   const system = messages.filter(m => m.role === "system").map(m => m.content).join("\n\n");
   const chat = messages.filter(m => m.role !== "system").map(m => ({
     role: m.role === "assistant" ? "assistant" : "user", content: String(m.content)
@@ -237,7 +237,15 @@ async function callClaudeNative(messages, maxTokens, key, base) {
   if (!chat.length) return json({ error: "内容格式不对" }, 400);
   const root = cleanBase(base || "https://api.anthropic.com");
   const url = /\/messages$/.test(root) ? root : /\/v1$/.test(root) ? root + "/messages" : root + "/v1/messages";
-  let model = CLAUDE_MODEL();
+  const hinted = String(modelHint || "").trim();
+  let model = /^[a-z0-9_.:/-]{1,120}$/i.test(hinted) && /claude/i.test(hinted) ? hinted : CLAUDE_MODEL();
+  if (!model) {
+    // Discover only when neither Netlify nor the browser has a known working model.
+    // The browser remembers the returned model, so later cold starts can call Claude directly.
+    const ids = await nativeModelIDs(root, key);
+    model = preferredClaude(ids, "");
+    if (!model) return json({ error: "当前分组没有返回可用的 Claude 模型，请检查 cctt 分组" }, 502);
+  }
   const send = selected => fetch(url, {
     method: "POST",
     headers: {
@@ -252,16 +260,6 @@ async function callClaudeNative(messages, maxTokens, key, base) {
   let response;
   try {
     response = await send(model);
-    if (response.status === 404) {
-      // A relay can reject a model for the token's group. Ask which Claude models this token can actually use.
-      const ids = await nativeModelIDs(root, key);
-      const alternative = preferredClaude(ids.filter(id => id !== model), "");
-      if (alternative) {
-        await response.text().catch(() => "");
-        model = alternative;
-        response = await send(model);
-      }
-    }
   } catch {
     return json({ error: "服务器连不上 Claude 接口，请检查 ANTHROPIC_BASE_URL" }, 502);
   }
@@ -280,7 +278,7 @@ export default async req => {
   if ((req.headers.get("x-sync-code") || "").length < 12) return json({ error: "请求被拒绝" }, 401);
   let body;
   try { body = await req.json(); } catch { return json({ error: "请求格式不对" }, 400); }
-  const { messages, max_tokens = 1000, temperature = 1, provider = "" } = body || {};
+  const { messages, max_tokens = 1000, temperature = 1, provider = "", model: modelHint = "" } = body || {};
   if (!Array.isArray(messages) || !messages.length || JSON.stringify(messages).length > 120000) {
     return json({ error: "内容太长或格式不对" }, 400);
   }
@@ -295,7 +293,7 @@ export default async req => {
     const useOpenAI = format === "openai" || (!format && base && !official);
     return useOpenAI
       ? await callClaudeOpenAI(messages, max_tokens, claudeKey, base)
-      : await callClaudeNative(messages, max_tokens, claudeKey, base);
+      : await callClaudeNative(messages, max_tokens, claudeKey, base, modelHint);
   }
   return callDeepSeek(messages, max_tokens, temperature);
 };

@@ -941,16 +941,18 @@ function llmReady(){return true}
 const hasLocalKey=()=>!!(S.settings.mtKey&&S.settings.mtKey.trim());
 async function llm(messages,max_tokens,temperature,provider,info){
   const viaServer=async()=>{
-    let r;
-    try{r=await fetch("/api/llm",{method:"POST",headers:{"content-type":"application/json","x-sync-code":(typeof SYNC!=="undefined"&&SYNC.code())||"none"},body:JSON.stringify({messages,max_tokens,temperature,provider:provider||""})})}
+    let r, rememberedModel="";
+    if(provider==="claude"){try{rememberedModel=localStorage.getItem("duodu.claudeModel")||""}catch(e){}}
+    try{r=await fetch("/api/llm",{method:"POST",headers:{"content-type":"application/json","x-sync-code":(typeof SYNC!=="undefined"&&SYNC.code())||"none"},body:JSON.stringify({messages,max_tokens,temperature,provider:provider||"",model:rememberedModel})})}
     catch(e){throw new Error("连不上网络，联网后再试")}
     let d=null; try{d=await r.json()}catch(e){}
     if(r.status===404&&!d) throw new Error("网站的 AI 服务还没部署好");
     if(!r.ok||!d||d.error) throw new Error((d&&d.error)||("AI 服务出错（"+r.status+"）"));
     if(info){info.provider=d.provider||"";info.model=d.model||"";info.warning=d.fallbackReason||""}
+    if(provider==="claude"&&d.model){try{localStorage.setItem("duodu.claudeModel",d.model)}catch(e){}}
     return d.content||"";
   };
-  // Word and phrase lookup uses the server-side Gemini key; never use this device's DeepSeek key.
+  // Word and phrase lookup uses the server-side Claude key; never use this device's DeepSeek key.
   if(provider==="gemini"||provider==="claude"||!hasLocalKey()) return viaServer();
   const st=S.settings, base=(st.mtBase||"").trim().replace(/\/+$/,""), url=/\/chat\/completions$/.test(base)?base:base+"/chat/completions";
   let r;
@@ -1666,7 +1668,7 @@ async function defineCore(word,sentence,from,to){
 词性|part of speech of the dictionary form in ${toName}, short (e.g. 名词, 动词)
 意思|meaning of the dictionary form as used in this sentence, in ${toName}, under 20 characters
 词形|how the tapped word relates to the dictionary form in ${toName}, e.g. "gild 的过去分词（被动用法）"; write 原形，无变化 if it is already the dictionary form`;
-  const text=await llm([{role:"system",content:sys},{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],160,.2,"gemini",info);
+  const text=await llm([{role:"system",content:sys},{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],160,.2,"claude",info);
   const o=_parse(text,["原形","音标","词性","意思","词形"]);
   if(!o["意思"]) o["意思"]=text.trim().slice(0,60);
   return {src:info.provider||"",srcModel:info.model||"",warning:info.warning||"",base:o["原形"]||"",ipa:o["音标"]||"",pos:o["词性"]||"",mean:o["意思"]||"",en:"",form:o["词形"]||""};
@@ -1685,7 +1687,7 @@ async function defineMore(word,sentence,from,to){
 例译|translation of that example sentence into ${toName}
 用法|exactly one of: 日常常用 / 书面正式 / 文学少见
 图片|one concrete English noun or Wikipedia article title that a photo could illustrate for this word's meaning. Write 无 if no picture can show it`;
-  const text=await llm([{role:"system",content:sys},...user],700,.4,"gemini",{});
+  const text=await llm([{role:"system",content:sys},...user],700,.4,"claude",{});
   const o=_parse(text,["多义","英释","近义","反义","短语","搭配","例句","例译","用法","图片"]);
   return {senses:_none(o["多义"]),en:_none(o["英释"]),syn:_none(o["近义"]),ant:_none(o["反义"]),phr:_none(o["短语"]),col:_none(o["搭配"]),ex:o["例句"]||"",exTr:o["例译"]||"",level:o["用法"]||"",imgq:_none(o["图片"])};
 }
@@ -1699,7 +1701,7 @@ async function definePhrase(text,sentence,from,to){
 说明|if it is an idiom, phrasal verb or fixed expression, say what it means and how it is used, in ${toName}, under 40 characters; otherwise write 无
 搭配|the key collocations or words inside the selected text worth remembering, each as: collocation=translation in ${toName}, separated by "; ". Write 无 if there are none
 原形|the dictionary form of the whole expression if it is a phrase (e.g. "look forward to"), otherwise 无`;
-  const t=await llm([{role:"system",content:sys},{role:"user",content:`Selected text: ${text}\nLanguage: ${LANGS[from].name}\nFull sentence: ${sentence}`}],500,.4,"gemini",info);
+  const t=await llm([{role:"system",content:sys},{role:"user",content:`Selected text: ${text}\nLanguage: ${LANGS[from].name}\nFull sentence: ${sentence}`}],500,.4,"claude",info);
   const o={}; t.split("\n").forEach(l=>{const m=l.match(/^\s*(翻译|说明|搭配|原形)\s*[|｜:：]\s*(.*)$/);if(m)o[m[1]]=m[2].trim()});
   const none=s=>!s||/^(无|none|n\/a|-)$/i.test(s.trim())?"":s.trim();
   return {src:info.provider||"",srcModel:info.model||"",warning:info.warning||"",tr:o["翻译"]||t.trim().slice(0,120),note:none(o["说明"]),col:none(o["搭配"]),base:none(o["原形"])};
@@ -1752,7 +1754,7 @@ async function showWord(el){
   const word=el.textContent, cellEl=el.closest(".s"), side=cellEl.classList.contains("b")?"B":"A";
   const lang=sideLang(side), i=view.active, sentence=sideText(i,side), to=(S.settings.mtTo&&S.settings.mtTo!==lang)?S.settings.mtTo:(lang==="zh"?"en":"zh");
   const pop=document.createElement("div"); pop.className="pop"; pop.id="pop"; pop.setAttribute("role","dialog");
-  const key=("v6:"+lang+":"+to+":"+word+"|"+sentence).toLowerCase();
+  const key=("v7:"+lang+":"+to+":"+word+"|"+sentence).toLowerCase();
   const isSaved=h=>S.vocab.some(v=>v.lang===lang&&(v.text||"").toLowerCase()===(h||"").toLowerCase());
   let cur=DICT[key]||{}, coreOk=!!DICT[key], moreState=hasMore(cur)?"done":"idle";
   const paint=(d,err,pend)=>{
