@@ -12,7 +12,7 @@
 
 二、本次修复
 1. 查词只允许使用 Claude，不再自动切换服务器或本机 DeepSeek。
-2. Claude 成功时，查询来源显示 Claude；失败时直接显示 Claude 的真实错误。
+2. cctt 拒绝指定模型时，自动读取该密钥分组可用的 Claude 模型并重试；成功时来源显示 Claude，失败时显示真实错误。
 3. 自动翻译仍保留原有 DeepSeek 配置，不受查词设置影响。
 4. 不需要删除本机或 Netlify 的 DeepSeek API Key。
 

@@ -33,6 +33,31 @@ async function relayModelIDs(base, key, refresh = false) {
   relayModelCache = { base, at: now, ids };
   return ids;
 }
+let nativeModelCache = { base: "", at: 0, ids: [] };
+async function nativeModelIDs(root, key) {
+  const now = Date.now();
+  if (nativeModelCache.base === root && now - nativeModelCache.at < 21600000) return nativeModelCache.ids;
+  const apiRoot = root.replace(/\/messages$/, "");
+  const url = /\/v1$/.test(apiRoot) ? apiRoot + "/models" : apiRoot + "/v1/models";
+  const official = /^https?:\/\/api\.anthropic\.com(?::\d+)?(?:\/|$)/i.test(root);
+  let ids = [];
+  try {
+    const response = await fetch(url, {
+      headers: {
+        "x-api-key": key, "anthropic-version": "2023-06-01",
+        ...(official ? {} : { authorization: `Bearer ${key}` })
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const rows = Array.isArray(data) ? data : data?.data || data?.models || [];
+      ids = rows.map(row => typeof row === "string" ? row : row?.id || row?.name || "").filter(Boolean);
+    }
+  } catch {}
+  nativeModelCache = { base: root, at: now, ids };
+  return ids;
+}
 function preferredClaude(ids, preferred) {
   const available = [...new Set(ids.filter(id => /claude/i.test(id)))];
   if (!available.length) return "";
@@ -155,19 +180,31 @@ async function callClaudeNative(messages, maxTokens, key, base) {
   if (!chat.length) return json({ error: "内容格式不对" }, 400);
   const root = cleanBase(base || "https://api.anthropic.com");
   const url = /\/messages$/.test(root) ? root : /\/v1$/.test(root) ? root + "/messages" : root + "/v1/messages";
+  let model = CLAUDE_MODEL();
+  const send = selected => fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
+      ...(base ? { authorization: `Bearer ${key}` } : {})
+    },
+    body: JSON.stringify({
+      model: selected, max_tokens: tokenLimit(maxTokens),
+      ...(system ? { system } : {}), messages: chat
+    })
+  });
   let response;
   try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01",
-        ...(base ? { authorization: `Bearer ${key}` } : {})
-      },
-      body: JSON.stringify({
-        model: CLAUDE_MODEL(), max_tokens: tokenLimit(maxTokens),
-        ...(system ? { system } : {}), messages: chat
-      })
-    });
+    response = await send(model);
+    if (response.status === 404) {
+      // A relay can reject a model for the token's group. Ask which Claude models this token can actually use.
+      const ids = await nativeModelIDs(root, key);
+      const alternative = preferredClaude(ids.filter(id => id !== model), "");
+      if (alternative) {
+        await response.text().catch(() => "");
+        model = alternative;
+        response = await send(model);
+      }
+    }
   } catch {
     return json({ error: "服务器连不上 Claude 接口，请检查 ANTHROPIC_BASE_URL" }, 502);
   }
@@ -178,7 +215,7 @@ async function callClaudeNative(messages, maxTokens, key, base) {
   const data = await response.json();
   const content = (data?.content || []).filter(part => part.type === "text").map(part => part.text).join("");
   if (!content) return json({ error: "Claude 接口没有返回可用内容" }, 502);
-  return json({ provider: "claude", content });
+  return json({ provider: "claude", model, content });
 }
 
 export default async req => {
