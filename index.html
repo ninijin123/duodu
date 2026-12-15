@@ -1405,15 +1405,20 @@ const HL={
     const start=pre.toString().length, text=r.toString(); if(!text.trim()) return null;
     const orig=cell.classList.contains(S.settings.swap?"b":"a");
     return {i:+row.dataset.i,which:orig?"orig":"tr",start,end:start+text.length,text:text.trim()}},
+  hits(c,si,kind){return (c.hls||[]).filter(h=>h.i===si.i&&h.which===si.which&&(kind==="u"?h.k==="u":h.k!=="u")&&h.start<si.end&&h.end>si.start)},
   markClick(b,ch){const c=b.chapters[ch], si=this.sel();
-    if(si){c.hls=c.hls||[]; c.hls.push(si); window.getSelection().removeAllRanges(); DB.put(b); keepScroll(render); toast("已高亮"); return}
+    if(si){c.hls=c.hls||[]; const hits=this.hits(c,si,"h");
+      if(hits.length)c.hls=c.hls.filter(h=>!hits.includes(h)); else c.hls.push(si);
+      window.getSelection().removeAllRanges(); DB.put(b); keepScroll(render); toast(hits.length?"已取消高亮":"已高亮"); return}
     const i=view.active; if(i<0) return; c.marks=c.marks||{};
     const has=c.marks[i]!=null||(c.hls||[]).some(h=>h.i===i&&h.k!=="u");
     if(has){delete c.marks[i]; c.hls=(c.hls||[]).filter(h=>h.i!==i||h.k==="u")} else c.marks[i]="";
     DB.put(b); keepScroll(render)},
   ulClick(b,ch){
     const c=b.chapters[ch], si=this.sel();
-    if(si){si.k="u"; c.hls=c.hls||[]; c.hls.push(si); window.getSelection().removeAllRanges(); DB.put(b); keepScroll(render); toast("已加下划线"); return}
+    if(si){c.hls=c.hls||[]; const hits=this.hits(c,si,"u");
+      if(hits.length)c.hls=c.hls.filter(h=>!hits.includes(h)); else{si.k="u";c.hls.push(si)}
+      window.getSelection().removeAllRanges(); DB.put(b); keepScroll(render); toast(hits.length?"已取消下划线":"已加下划线"); return}
     const i=view.active; if(i<0) return; c.hls=c.hls||[];
     if(c.hls.some(h=>h.i===i&&h.k==="u")){c.hls=c.hls.filter(h=>h.i!==i||h.k!=="u")}
     else{const cell=app.querySelector(`.row[data-i="${i}"] .s.${S.settings.swap?"b":"a"}`); if(!cell) return;
@@ -1439,11 +1444,12 @@ const HL={
   updateBar(){
     const btn=document.getElementById("markBtn"); if(!btn||view.name!=="reader") return;
     const c=view.book.chapters[view.ch], si=this.sel(), i=view.active;
+    const selectedHL=si&&this.hits(c,si,"h").length>0, selectedU=si&&this.hits(c,si,"u").length>0;
     const has=i>=0&&((c.marks||{})[i]!=null||(c.hls||[]).some(h=>h.i===i&&h.k!=="u"));
     const hasU=i>=0&&(c.hls||[]).some(h=>h.i===i&&h.k==="u");
-    btn.querySelector("span").textContent=si?"高亮所选":has?"取消高亮":"高亮";
+    btn.querySelector("span").textContent=si?(selectedHL?"取消高亮":"高亮所选"):has?"取消高亮":"高亮";
     btn.classList.toggle("hot",!!si);
-    const ub=document.getElementById("ulBtn"); if(ub){const sp=ub.querySelectorAll("span"); sp[sp.length-1].textContent=si?"下划所选":hasU?"取消下划线":"下划线"}
+    const ub=document.getElementById("ulBtn"); if(ub){const sp=ub.querySelectorAll("span"); sp[sp.length-1].textContent=si?(selectedU?"取消下划线":"下划所选"):hasU?"取消下划线":"下划线"}
   }
 };
 document.addEventListener("selectionchange",()=>{
@@ -1660,7 +1666,7 @@ async function defineCore(word,sentence,from,to){
 词性|part of speech of the dictionary form in ${toName}, short (e.g. 名词, 动词)
 意思|meaning of the dictionary form as used in this sentence, in ${toName}, under 20 characters
 词形|how the tapped word relates to the dictionary form in ${toName}, e.g. "gild 的过去分词（被动用法）"; write 原形，无变化 if it is already the dictionary form`;
-  const text=await llm([{role:"system",content:sys},{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],200,.2,"claude",info);
+  const text=await llm([{role:"system",content:sys},{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}],160,.2,"claude",info);
   const o=_parse(text,["原形","音标","词性","意思","词形"]);
   if(!o["意思"]) o["意思"]=text.trim().slice(0,60);
   return {src:info.provider||"",warning:info.warning||"",base:o["原形"]||"",ipa:o["音标"]||"",pos:o["词性"]||"",mean:o["意思"]||"",en:"",form:o["词形"]||""};
@@ -1669,18 +1675,18 @@ async function defineMore(word,sentence,from,to){
   const toName=LANGS[to].name, fromName=LANGS[from].name;
   const head=`You are a concise dictionary for a language learner. The learner tapped a word inside a sentence (it may be an inflected form; work with its dictionary form). Answer in ${toName}, nothing else, exactly these lines:\n`;
   const user=[{role:"user",content:`Tapped word: ${word}\nLanguage: ${fromName}\nSentence: ${sentence}`}];
-  const sysA=head+`多义|the 2–4 most common senses of the dictionary form across ALL its parts of speech, each as: part of speech + meaning in ${toName}, separated by "; ", e.g. "动词 镀金; 名词 金色涂层". Put the sense used in this sentence first
+  const sys=head+`多义|the 2–4 most common senses of the dictionary form across ALL its parts of speech, each as: part of speech + meaning in ${toName}, separated by "; ", e.g. "动词 镀金; 名词 金色涂层". Put the sense used in this sentence first
 英释|one short definition of the dictionary form as used in this sentence, in simple ${fromName} like a learner's dictionary, under 15 words, without using the word itself
 近义|2–4 synonyms, each as: word=translation in ${toName}, separated by "; ". Write 无 if none
 反义|1–3 antonyms, each as: word=translation in ${toName}, separated by "; ". Write 无 if none
-短语|a phrase, idiom or fixed expression in the given sentence that contains the tapped word, as: phrase as in the sentence=translation in ${toName}. Write 无 if none`;
-  const sysB=head+`搭配|the 2–3 most important collocations of the dictionary form, each as: collocation=translation in ${toName}, separated by "; "
+短语|a phrase, idiom or fixed expression in the given sentence that contains the tapped word, as: phrase as in the sentence=translation in ${toName}. Write 无 if none
+搭配|the 2–3 most important collocations of the dictionary form, each as: collocation=translation in ${toName}, separated by "; "
 例句|one short, natural example sentence in ${fromName} using the dictionary form with the same meaning (not the given sentence)${(S.settings.life||"").trim()?", set in the learner's own daily life: "+S.settings.life.trim().slice(0,200):""}
 例译|translation of that example sentence into ${toName}
 用法|exactly one of: 日常常用 / 书面正式 / 文学少见
 图片|one concrete English noun or Wikipedia article title that a photo could illustrate for this word's meaning. Write 无 if no picture can show it`;
-  const [ta,tb]=await Promise.all([llm([{role:"system",content:sysA},...user],450,.4,"claude",{}),llm([{role:"system",content:sysB},...user],450,.5,"claude",{})]);
-  const o=_parse(ta+"\n"+tb,["多义","英释","近义","反义","短语","搭配","例句","例译","用法","图片"]);
+  const text=await llm([{role:"system",content:sys},...user],700,.4,"claude",{});
+  const o=_parse(text,["多义","英释","近义","反义","短语","搭配","例句","例译","用法","图片"]);
   return {senses:_none(o["多义"]),en:_none(o["英释"]),syn:_none(o["近义"]),ant:_none(o["反义"]),phr:_none(o["短语"]),col:_none(o["搭配"]),ex:o["例句"]||"",exTr:o["例译"]||"",level:o["用法"]||"",imgq:_none(o["图片"])};
 }
 
@@ -1740,6 +1746,7 @@ function placePop(pop,el){
   if(r.bottom+ph+20>window.innerHeight && r.top-ph-8>70) top=r.top+window.scrollY-ph-8;
   pop.style.left=left+"px"; pop.style.top=top+"px";
 }
+const hasMore=d=>!!(d&&(d.more||d.senses||d.en||d.syn||d.ant||d.phr||d.col||d.ex||d.level||d.imgq));
 async function showWord(el){
   closePop(); el.classList.add("on");
   const word=el.textContent, cellEl=el.closest(".s"), side=cellEl.classList.contains("b")?"B":"A";
@@ -1747,13 +1754,15 @@ async function showWord(el){
   const pop=document.createElement("div"); pop.className="pop"; pop.id="pop"; pop.setAttribute("role","dialog");
   const key=("v5:"+lang+":"+to+":"+word+"|"+sentence).toLowerCase();
   const isSaved=h=>S.vocab.some(v=>v.lang===lang&&(v.text||"").toLowerCase()===(h||"").toLowerCase());
+  let cur=DICT[key]||{}, coreOk=!!DICT[key], moreState=hasMore(cur)?"done":"idle";
   const paint=(d,err,pend)=>{
     const head=(d&&d.base)||word, changed=d&&d.base&&d.base.toLowerCase()!==word.toLowerCase();
     pop.innerHTML=`<div class="pimg" id="pimg" hidden></div>
       <div class="pw"><b>${esc(head)}</b>${d&&d.ipa?`<span class="ph">${esc(d.ipa)}</span>`:""}${d&&d.pos?`<span class="pos">${esc(d.pos)}</span>`:""}${d&&d.level?`<span class="lv ${/文学/.test(d.level)?"":"use"}">${esc(d.level)}</span>`:""}</div>
       ${changed?`<div class="pb">文中是 <b>${esc(word)}</b>${d.form?" · "+esc(d.form):""}</div>`:""}
       ${err?`<div class="pb">${esc(err)}</div>`:!d?`<div class="pb">查询中…</div>`:d?`<div class="pm">${esc(d.mean)}</div>${d.en?`<div class="pen">${esc(d.en)}</div>`:""}${pend?`<div class="pb">更多释义加载中…</div>`:""}${sensesBlock(d.senses)}${phrBlock(d.phr)}${d.col?`<div class="pcol"><span class="lab">重点搭配</span>${colChips(d.col)}</div>`:""}${relBlock(d.syn,d.ant)}${d.ex?`<div class="pex"><div>${esc(d.ex)}</div>${d.exTr?`<div class="pb">${esc(d.exTr)}</div>`:""}</div>`:""}`:`<div class="pb">查询中…</div>`}
-      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="claude"?"Claude":"DeepSeek（备用）"}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">Claude 未成功：${esc(d.warning)}</div>`:""}`:""}<div class="pa"><button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
+      ${d&&d.src?`<div class="pb" style="opacity:.65;font-size:12px">查询来源：${d.src==="claude"?"Claude":"DeepSeek（备用）"}</div>${d.warning?`<div class="pb" style="font-size:12px;color:#a33">Claude 未成功：${esc(d.warning)}</div>`:""}`:""}<div class="pa">${d&&!hasMore(d)?`<button class="ibtn" data-act="more" ${pend?"disabled":""}>${pend?"加载中…":"更多释义"}</button>`:""}<button class="ibtn" data-act="say">${ic("speakA")}朗读</button><button class="ibtn ${isSaved(head)?"on":""}" data-act="save">${ic("star")}${isSaved(head)?"已收藏":"收藏"}</button><a href="${dictURL(head,lang)}" target="_blank" rel="noopener">查词典</a></div>`;
+    const moreBtn=pop.querySelector('[data-act="more"]'); if(moreBtn) moreBtn.onclick=ev=>{ev.stopPropagation();loadMore()};
     pop.querySelector('[data-act="say"]').onclick=ev=>{ev.stopPropagation();synth&&synth.cancel();utter(head,lang)};
     pop.querySelector('[data-act="save"]').onclick=ev=>{ev.stopPropagation();
       const label=view.book.chapters.length>1?`${view.book.title} · ${chName(view.book,view.ch)}`:view.book.title;
@@ -1766,15 +1775,18 @@ async function showWord(el){
     if(d&&d.imgq) wordImage(d.imgq).then(u=>{const box=document.getElementById("pop")===pop&&pop.querySelector("#pimg"); if(!box||!u) return;
       const im=new Image(); im.alt=d.imgq; im.onload=()=>{box.hidden=false; box.appendChild(im); placePop(pop,el)}; im.src=u});
   };
-  document.body.appendChild(pop); paint(DICT[key]||null);
-  if(DICT[key]) return;
-  let cur={}, coreOk=false, moreOk=false, moreFail=false;
   const alive=()=>document.getElementById("pop")===pop;
-  const sync=()=>{if(alive()&&coreOk) paint(cur,"",!moreOk&&!moreFail)};
-  const pc=defineCore(word,sentence,lang,to).then(d=>{cur={...cur,...d};coreOk=true;sync()});
-  const pm=defineMore(word,sentence,lang,to).then(m=>{cur={...cur,...m};moreOk=true;sync()}).catch(()=>{moreFail=true;sync()});
-  pc.catch(e=>{if(alive()) paint(null,e.message)});
-  Promise.all([pc.catch(()=>null),pm]).then(()=>{if(coreOk&&moreOk){DICT[key]=cur;saveDict()}});
+  const sync=()=>{if(alive()&&coreOk) paint(cur,"",moreState==="loading")};
+  async function loadMore(){
+    if(moreState==="loading"||moreState==="done")return;
+    moreState="loading";sync();
+    try{const m=await defineMore(word,sentence,lang,to);cur={...cur,...m,more:true};moreState="done";DICT[key]=cur;saveDict();sync()}
+    catch(e){moreState="idle";sync();toast("更多释义加载失败："+(e.message||e))}
+  }
+  document.body.appendChild(pop); paint(coreOk?cur:null);
+  if(coreOk)return;
+  defineCore(word,sentence,lang,to).then(d=>{cur={...cur,...d};coreOk=true;moreState="idle";DICT[key]=cur;saveDict();sync()})
+    .catch(e=>{if(alive())paint(null,e.message)});
 }
 document.addEventListener("click",e=>{if(!e.target.closest(".pop")&&!e.target.closest(".w")&&!e.target.closest("#lookup")) closePop()});
 document.addEventListener("keydown",e=>{if(e.key==="Escape") closePop()});
